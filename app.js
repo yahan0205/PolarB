@@ -3538,10 +3538,10 @@ async function viewCgSupervisionDetail(cgId) {
       action = paperChip(s.doneRow);
     } else if (s.overdue) {
       cls = 'overdue'; result = '⚠ 逾期未辦';
-      action = canRecord ? `<button type="button" class="btn small danger" data-cgsrecord="${s.dueByTotal}">記錄個督</button>` : '';
+      action = canRecord ? `<button type="button" class="btn small danger" data-cgsrecord="${s.dueByTotal}">${canPaper ? '紙本已繳交' : '記錄個督'}</button>` : '';
     } else if (s.dueThisMonth) {
       cls = 'due'; result = '📅 本月應辦';
-      action = canRecord ? `<button type="button" class="btn small" data-cgsrecord="${s.dueByTotal}">記錄個督</button>` : '';
+      action = canRecord ? `<button type="button" class="btn small" data-cgsrecord="${s.dueByTotal}">${canPaper ? '紙本已繳交' : '記錄個督'}</button>` : '';
     } else {
       cls = 'future'; result = `應於 ${rocMonthKeyOf(s.dueByTotal)} 前辦理`;
       action = '<button type="button" class="btn small" disabled>未到期</button>';
@@ -3562,10 +3562,23 @@ async function viewCgSupervisionDetail(cgId) {
     ${extraDone.map((r) => `<div class="chip" style="margin-bottom:6px">${r.roc_year}/${String(r.roc_month).padStart(2, '0')}${r.paper_submitted ? '' : '　<span style="color:var(--warn)">紙本未繳</span>'}</div>`).join('')}
   </div>` : ''}`;
 
-  $$('[data-cgsrecord]').forEach((b) => (b.onclick = () => {
+  // 逾期/本月應辦的時間軸列表直接一鍵完成，不用再跳一次輸入年月的視窗——年月
+  // 本來就是這一列自己的應辦區間，不需要使用者重新輸入；按下去當下就知道是在
+  // 記錄「這一列」。有紙本勾稽權限的人，點了同時直接標記紙本已繳交（按鈕本身
+  // 就寫著「紙本已繳交」，點了整列立刻變綠色），不用先記錄、再多點一次標記；
+  // 沒有勾稽權限的人，點了只記錄完成、不動紙本狀態，紙本之後由有權限的人用
+  // 「標記紙本已繳」另外確認。需要備註或指定非這一列日期時，還是用上面
+  // 「＋ 記錄個督」開的那個輸入視窗。
+  $$('[data-cgsrecord]').forEach((b) => (b.onclick = async () => {
     const total = Number(b.dataset.cgsrecord);
     const y = Math.floor((total - 1) / 12), m = total - y * 12;
-    openCgSupRecordModal(cg, { roc_year: y, roc_month: m }, refresh);
+    b.disabled = true;
+    try {
+      const body = { caregiver_id: cg.id, roc_year: y, roc_month: m, created_by_staff_id: me.id };
+      if (canPaper) Object.assign(body, { paper_submitted: true, paper_submitted_at: new Date().toISOString(), paper_submitted_by_staff_id: me.id });
+      await db.insert('caregiver_supervisions', body);
+      toast(canPaper ? '已記錄個督，紙本已繳交' : '已記錄個督'); refresh();
+    } catch (e) { toast(e.message, true); b.disabled = false; }
   }));
   $$('[data-cgspaper]').forEach((b) => (b.onclick = async () => {
     try { await db.update('caregiver_supervisions', Number(b.dataset.cgspaper), { paper_submitted: true, paper_submitted_at: new Date().toISOString(), paper_submitted_by_staff_id: me.id }); toast('已標記紙本已繳交'); refresh(); }
