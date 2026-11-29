@@ -2280,12 +2280,17 @@ function openFileReviewEditor(c, afterSave) {
       if (!val) { er.textContent = '請選擇年月'; er.hidden = false; return; }
       try {
         const now = new Date().toISOString();
+        // 填了審至年月，等於勾稽過案本了，案本狀態直接一併改成已繳交——不用
+        // 使用者自己先點「已繳交」再點「審至年月」分兩次操作。
         await db.update('case_roster', c.id, {
           file_reviewed_through: val, file_reviewed_at: now,
           file_reviewed_by: session.user.id, file_reviewed_by_name: me.name,
+          file_status: true, file_updated_at: now,
+          file_updated_by: session.user.id, file_updated_by_name: me.name,
         });
         c.file_reviewed_through = val; c.file_reviewed_at = now; c.file_reviewed_by_name = me.name;
-        toast('已更新案本審查進度'); close();
+        c.file_status = true; c.file_updated_at = now; c.file_updated_by_name = me.name;
+        toast('已更新案本審查進度，案本狀態已同步標記為已繳交'); close();
         if (afterSave) afterSave(); else viewCases();
       } catch (e) { er.textContent = e.message; er.hidden = false; }
     };
