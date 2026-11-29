@@ -3379,7 +3379,7 @@ function cgSupStats(cg, doneRows) {
   return { total, completed, overdue, dueNow, ok: overdue === 0 && !notYetDue, notYetDue, lastDone, paperDue };
 }
 
-let cgSupState = { region: null, status: 'all', supervisor: '全部', onlyPaperDue: false, showResigned: false, q: '', codeSort: 'asc' };
+let cgSupState = { region: null, status: 'all', supervisor: '全部', onlyPaperDue: false, showResigned: false, onlyMine: false, q: '', codeSort: 'asc' };
 const canRecordCgSup = (cg) => canEditCgAudit(cg);
 const canCheckCgSupPaper = () => hasPerm('cg_supervision_paper_check');
 
@@ -3397,6 +3397,7 @@ async function viewCgSupervisionList() {
     const rows = L.cg.filter((c) => (cgSupState.region === '全部' || c.region === cgSupState.region)
       && (cgSupState.showResigned || !c.resign_date)
       && (cgSupState.supervisor === '全部' || L.staffById[c.lead_supervisor_staff_id]?.name === cgSupState.supervisor)
+      && (!cgSupState.onlyMine || c.lead_supervisor_staff_id === me.id)
       && (!q || c.name.toLowerCase().includes(q) || (c.code || '').toLowerCase().includes(q)))
       .map((c) => ({ c, stats: cgSupStats(c, byCg.get(c.id) || []) }))
       .filter(({ stats }) => {
@@ -3434,6 +3435,7 @@ async function viewCgSupervisionList() {
         ${[['all', '全部'], ['overdue', '⚠ 有逾期'], ['due', '📅 本月應辦'], ['ok', '✓ 符合規定'], ['notyet', '尚未到期']].map(([k, l]) => `<button type="button" data-cgsstatus="${k}" class="${cgSupState.status === k ? 'on' : ''}">${l}</button>`).join('')}
       </div>
       <select id="cgsSupSel"><option value="全部">全部主責居督</option>${supervisors.map((s) => opt(s, s, cgSupState.supervisor)).join('')}</select>
+      <label class="inline-check"><input type="checkbox" id="cgsOnlyMine" ${cgSupState.onlyMine ? 'checked' : ''}>我主責的居服員</label>
       <label class="inline-check"><input type="checkbox" id="cgsShowResigned" ${cgSupState.showResigned ? 'checked' : ''}>顯示離職</label>
       <label class="inline-check"><input type="checkbox" id="cgsPaperDue" ${cgSupState.onlyPaperDue ? 'checked' : ''}>只顯示紙本未繳${totalPaperDue ? ` <span class="st" style="background:var(--bad-bg);color:var(--bad)">${totalPaperDue}</span>` : ''}</label>
       <input type="search" class="grow" id="cgsQ" placeholder="搜尋姓名、員編" value="${esc(cgSupState.q)}">
@@ -3462,6 +3464,7 @@ async function viewCgSupervisionList() {
     $$('[data-cgsregion]').forEach((b) => (b.onclick = () => { cgSupState.region = b.dataset.cgsregion; draw(); }));
     $$('[data-cgsstatus]').forEach((b) => (b.onclick = () => { cgSupState.status = b.dataset.cgsstatus; draw(); }));
     $('#cgsSupSel').onchange = (e) => { cgSupState.supervisor = e.target.value; draw(); };
+    $('#cgsOnlyMine').onchange = (e) => { cgSupState.onlyMine = e.target.checked; draw(); };
     $('#cgsShowResigned').onchange = (e) => { cgSupState.showResigned = e.target.checked; draw(); };
     $('#cgsPaperDue').onchange = (e) => { cgSupState.onlyPaperDue = e.target.checked; draw(); };
     $('#cgsQ').oninput = (e) => { cgSupState.q = e.target.value; draw(); };
