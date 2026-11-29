@@ -3416,9 +3416,15 @@ async function viewCgSupervisionList() {
     const allRows = L.cg.filter((c) => !c.resign_date).map((c) => cgSupStats(c, byCg.get(c.id) || []));
     const totalPaperDue = allRows.reduce((s, x) => s + x.paperDue, 0);
     const supervisors = [...new Set(L.cg.map((c) => L.staffById[c.lead_supervisor_staff_id]?.name).filter(Boolean))].sort();
+    // 列表頁直接開放「記錄個督」，不用先點進某個人的頁面——跟居服員稽核列表頁
+    // 的「新增紀錄」同一套模式：先選居服員（限自己有權限編輯、且已設定到職日
+    // 才能算排程的），再進實際的記錄表單。個人頁面原本的「＋ 記錄個督」維持
+    // 不變，兩個入口共用同一個 openCgSupRecordModal()。
+    const editableCgs = L.cg.filter((c) => canRecordCgSup(c) && c.hire_date);
 
     $('#main').innerHTML = `
-    <div class="head"><div><h1>個督檢核</h1><div class="muted small" style="margin-top:4px">追蹤每位居服員的個別督導辦理狀況，督導只能記錄自己負責區域的居服員。</div></div></div>
+    <div class="head"><div><h1>個督檢核</h1><div class="muted small" style="margin-top:4px">追蹤每位居服員的個別督導辦理狀況，督導只能記錄自己負責區域的居服員。</div></div>
+      <div class="right">${editableCgs.length ? '<button type="button" class="btn primary" id="cgsListNew">＋ 記錄個督</button>' : ''}</div></div>
     <div class="card" style="margin-bottom:16px">
       <div style="display:flex;flex-wrap:wrap;gap:16px 40px">
         <div><div class="small muted">居服員人數</div><div style="font-size:26px;font-weight:700">${allRows.length}</div></div>
@@ -3470,8 +3476,34 @@ async function viewCgSupervisionList() {
     $('#cgsQ').oninput = (e) => { cgSupState.q = e.target.value; draw(); };
     $('#th-cgscode').onclick = () => { cgSupState.codeSort = cgSupState.codeSort === 'asc' ? 'desc' : 'asc'; draw(); };
     $$('tr.click').forEach((tr) => (tr.onclick = () => { location.hash = `#/cgsup/${tr.dataset.id}`; }));
+    $('#cgsListNew')?.addEventListener('click', () => openCgSupPicker(editableCgs));
   };
   draw();
+}
+
+// 列表頁的「記錄個督」：先選居服員（文字輸入＋自動比對，跟居服員稽核/媒合
+// 紀錄的居服員欄位同一套模式），選定後開啟跟個人頁面一樣的
+// openCgSupRecordModal()，記錄完直接導到那個人的個督檢核頁面。
+function openCgSupPicker(editableCgs) {
+  const cgLabel = (c) => `${c.code ? `${c.code} ` : ''}${c.name}${c.region ? `（${c.region}）` : ''}`;
+  modal(`<h2>記錄個督：選擇居服員</h2>
+    <div class="stack">
+      <label class="f">居服員 <span class="req">*</span><input type="text" name="cgsup_name" list="cgsup-picklist" autocomplete="off" placeholder="輸入姓名或員編搜尋">
+        <datalist id="cgsup-picklist">${editableCgs.map((c) => `<option value="${esc(cgLabel(c))}">`).join('')}</datalist></label>
+      <p class="err-text" id="cgsuperr" hidden></p>
+    </div>
+    <div class="acts"><button type="button" class="btn" data-no>取消</button><button type="button" class="btn primary" data-yes>下一步</button></div>`,
+  (m, close) => {
+    $('[data-no]', m).onclick = close;
+    $('[data-yes]', m).onclick = () => {
+      const byLabel = new Map(editableCgs.map((c) => [cgLabel(c), c]));
+      const cg = byLabel.get($('[name=cgsup_name]', m).value.trim());
+      const er = $('#cgsuperr', m);
+      if (!cg) { er.textContent = '請從建議選單選擇一位居服員'; er.hidden = false; return; }
+      close();
+      openCgSupRecordModal(cg, null, () => { location.hash = `#/cgsup/${cg.id}`; });
+    };
+  });
 }
 
 async function viewCgSupervisionDetail(cgId) {
