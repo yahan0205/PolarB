@@ -2616,6 +2616,9 @@ function adminTabsHtml(activeKey) {
     }).join('')}</span>`;
   }).join('');
 }
+// 員編排序方向，cg/staff 兩個分頁各自獨立記住（點表頭切換，不是伺服器端排序，
+// 資料量小，前端重排即可）。
+let adminCodeSortDir = { cg: 'asc', staff: 'asc' };
 async function viewAdmin(tab) {
   if (tab === 'rotation' && isAdmin()) return viewRotationAdmin();
   if (tab === 'pageperm') return viewPagePermAdmin();
@@ -2623,15 +2626,20 @@ async function viewAdmin(tab) {
   if (!ADMIN_TABS[tab]) tab = 'units';
   const T = ADMIN_TABS[tab];
   const rows = await db.all(T.table, { order: tab === 'cg' || tab === 'staff' ? 'active.desc,code,name' : 'active.desc,sort,name' });
+  if (tab === 'cg' || tab === 'staff') {
+    const dir = adminCodeSortDir[tab] === 'asc' ? 1 : -1;
+    rows.sort((a, b) => dir * (a.code || '').localeCompare(b.code || '', undefined, { numeric: true }));
+  }
   const isOpt = !['cg', 'staff', 'sc'].includes(tab);
   const regionSel = (name, cur) => `<select name="${name}">${opt('', '—', cur)}${REGIONS.map((r) => opt(r, r, cur)).join('')}</select>`;
   const roleSel = (cur) => `<select name="role">${[['supervisor', '督導'], ['director', '主任'], ['admin', '管理者'], ['clerk', '行政']].map(([v, l]) => opt(v, l, cur)).join('')}</select>`;
   // 主責居督下拉：列出在職、非行政角色的人員，跟家電訪稽核「主責督導」篩選
   // 用同一個條件（有設定區域的人，涵蓋兼任區域督導工作的管理者）。
   const leadSupSel = (cur) => `<select name="lead_supervisor_staff_id">${opt('', '—', cur || '')}${L.staff.filter((s) => s.active && s.role !== 'clerk' && s.region).map((s) => opt(s.id, s.name, cur || '')).join('')}</select>`;
+  const codeTh = (w) => `<th id="th-admincode" style="width:${w};cursor:pointer;user-select:none" title="點擊排序">員編 <span class="small muted">${adminCodeSortDir[tab] === 'asc' ? '▲' : '▼'}</span></th>`;
   const head = isOpt ? '<th>名稱</th><th style="width:110px">排序</th>'
     : tab === 'sc' ? '<th style="width:110px">代碼</th><th>名稱</th><th style="width:110px">排序</th>'
-      : tab === 'cg' ? '<th style="width:130px">員編</th><th>姓名</th><th style="width:130px">區域</th><th style="width:130px">到職日</th><th style="width:130px">離職日</th><th style="width:140px">主責居督</th>' : '<th style="width:130px">員編</th><th>姓名</th><th style="width:130px">區域</th><th style="width:130px">角色</th><th>登入帳號</th>';
+      : tab === 'cg' ? `${codeTh('130px')}<th>姓名</th><th style="width:130px">區域</th><th style="width:130px">到職日</th><th style="width:130px">離職日</th><th style="width:140px">主責居督</th>` : `${codeTh('130px')}<th>姓名</th><th style="width:130px">區域</th><th style="width:130px">角色</th><th>登入帳號</th>`;
   const cells = (r) => isOpt ? `<td><input type="text" name="name" value="${esc(r.name)}" aria-label="名稱"></td><td><input type="number" name="sort" value="${r.sort}" aria-label="排序"></td>`
     : tab === 'sc' ? `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="代碼"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="名稱"></td><td><input type="number" name="sort" value="${r.sort}" aria-label="排序"></td>`
       : tab === 'cg' ? `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名"></td><td>${regionSel('region', r.region)}</td><td><input type="date" name="hire_date" value="${esc(r.hire_date || '')}" aria-label="到職日"></td><td><input type="date" name="resign_date" value="${esc(r.resign_date || '')}" aria-label="離職日"></td><td>${leadSupSel(r.lead_supervisor_staff_id)}</td>`
@@ -2684,6 +2692,10 @@ async function viewAdmin(tab) {
   if (tab === 'cg') $$('[name=resign_date]').forEach((input) => (input.oninput = () => {
     if (input.value) { const tr = input.closest('tr'); const activeCb = $('[name=active]', tr); if (activeCb) activeCb.checked = false; }
   }));
+  if (tab === 'cg' || tab === 'staff') $('#th-admincode').onclick = () => {
+    adminCodeSortDir[tab] = adminCodeSortDir[tab] === 'asc' ? 'desc' : 'asc';
+    viewAdmin(tab);
+  };
   $$('[data-save]').forEach((btn) => (btn.onclick = async () => {
     const tr = btn.closest('tr'); const b = read(tr);
     if (!b.name) { toast('名稱不能空白', true); return; }
@@ -2773,11 +2785,14 @@ async function viewPagePermAdmin() {
 const BUSINESS_PERMISSIONS = [
   { key: 'cg_supervision_paper_check', label: '個督紙本勾稽' },
 ];
+let businessPermCodeSort = 'asc';
 async function viewBusinessPermAdmin() {
   const [staff, grants] = await Promise.all([
     db.all('staff', { active: 'eq.true', order: 'code,name' }),
     db.all('staff_permission_grants', {}),
   ]);
+  const dir = businessPermCodeSort === 'asc' ? 1 : -1;
+  staff.sort((a, b) => dir * (a.code || '').localeCompare(b.code || '', undefined, { numeric: true }));
   const grantSet = new Set(grants.map((g) => `${g.staff_id}:${g.permission_key}`));
   const canEdit = isAdmin();
   $('#main').innerHTML = `
@@ -2785,12 +2800,13 @@ async function viewBusinessPermAdmin() {
   <nav class="tabs admin-tabs" aria-label="管理項目">${adminTabsHtml('perm')}</nav>
   <div class="muted small" style="margin:10px 0 16px">指派特定業務的管理權限給同仁，不分區域限制；主任與管理者不受此表限制，一律可操作全部業務。${canEdit ? '' : '　<span style="color:var(--warn)">只有管理者能修改這份授權清單。</span>'}</div>
   <div class="tbox"><table class="t">
-    <thead><tr><th>員編</th><th>姓名</th><th>角色</th>${BUSINESS_PERMISSIONS.map((p) => `<th>${esc(p.label)}</th>`).join('')}</tr></thead>
+    <thead><tr><th id="th-permcode" style="cursor:pointer;user-select:none" title="點擊排序">員編 <span class="small muted">${businessPermCodeSort === 'asc' ? '▲' : '▼'}</span></th><th>姓名</th><th>角色</th>${BUSINESS_PERMISSIONS.map((p) => `<th>${esc(p.label)}</th>`).join('')}</tr></thead>
     <tbody>${staff.map((s) => `<tr data-sid="${s.id}">
       <td class="nowrap">${esc(s.code || '')}</td><td>${esc(s.name)}</td><td>${esc({ supervisor: '督導', director: '主任', admin: '管理者', clerk: '行政' }[s.role] || s.role)}</td>
       ${BUSINESS_PERMISSIONS.map((p) => `<td><input type="checkbox" data-perm="${p.key}" ${grantSet.has(`${s.id}:${p.key}`) ? 'checked' : ''} ${canEdit ? '' : 'disabled'}></td>`).join('')}
     </tr>`).join('') || '<tr><td colspan="99" class="empty">沒有在職人員</td></tr>'}</tbody>
   </table></div>`;
+  $('#th-permcode').onclick = () => { businessPermCodeSort = businessPermCodeSort === 'asc' ? 'desc' : 'asc'; viewBusinessPermAdmin(); };
   if (canEdit) $$('[data-perm]').forEach((cb) => (cb.onchange = async () => {
     const staffId = Number(cb.closest('tr').dataset.sid);
     const key = cb.dataset.perm;
@@ -3346,7 +3362,7 @@ function cgSupStats(cg, doneRows) {
   return { total, completed, overdue, dueNow, ok: overdue === 0, lastDone, paperDue };
 }
 
-let cgSupState = { region: null, status: 'all', supervisor: '全部', onlyPaperDue: false, showResigned: false, q: '' };
+let cgSupState = { region: null, status: 'all', supervisor: '全部', onlyPaperDue: false, showResigned: false, q: '', codeSort: 'asc' };
 const canRecordCgSup = (cg) => canEditCgAudit(cg);
 const canCheckCgSupPaper = () => hasPerm('cg_supervision_paper_check');
 
@@ -3373,6 +3389,10 @@ async function viewCgSupervisionList() {
         if (cgSupState.status === 'ok') return stats.ok;
         return true;
       });
+    // 點表頭可以切換員編遞增/遞減排序，數值感知比對避免「VIP10」排到「VIP2」前面。
+    const codeDir = cgSupState.codeSort === 'asc' ? 1 : -1;
+    rows.sort((a, b) => codeDir * (a.c.code || '').localeCompare(b.c.code || '', undefined, { numeric: true }));
+    const codeSortIcon = cgSupState.codeSort === 'asc' ? '▲' : '▼';
 
     const allRows = L.cg.filter((c) => !c.resign_date).map((c) => cgSupStats(c, byCg.get(c.id) || []));
     const totalPaperDue = allRows.reduce((s, x) => s + x.paperDue, 0);
@@ -3401,7 +3421,7 @@ async function viewCgSupervisionList() {
     </div>
     <div class="muted small" style="margin-bottom:8px">共 ${rows.length} 筆</div>
     <div class="tbox"><table class="t roster">
-      <thead><tr><th>員編</th><th>姓名</th><th>區域</th><th>主責居督</th><th>到職日</th><th>狀態</th><th>已完成/應辦</th><th>最近一次個督</th><th>紙本未繳</th></tr></thead>
+      <thead><tr><th id="th-cgscode" style="cursor:pointer;user-select:none" title="點擊排序">員編 <span class="small muted">${codeSortIcon}</span></th><th>姓名</th><th>區域</th><th>主責居督</th><th>到職日</th><th>狀態</th><th>已完成/應辦</th><th>最近一次個督</th><th>紙本未繳</th></tr></thead>
       <tbody>${rows.map(({ c, stats }) => {
         const badge = !c.hire_date ? '<span class="faint small">尚未設定到職日</span>'
           : stats.overdue > 0 ? `<span class="st r-拒絕">⚠ 逾期 ${stats.overdue} 次</span>`
@@ -3425,6 +3445,7 @@ async function viewCgSupervisionList() {
     $('#cgsShowResigned').onchange = (e) => { cgSupState.showResigned = e.target.checked; draw(); };
     $('#cgsPaperDue').onchange = (e) => { cgSupState.onlyPaperDue = e.target.checked; draw(); };
     $('#cgsQ').oninput = (e) => { cgSupState.q = e.target.value; draw(); };
+    $('#th-cgscode').onclick = () => { cgSupState.codeSort = cgSupState.codeSort === 'asc' ? 'desc' : 'asc'; draw(); };
     $$('tr.click').forEach((tr) => (tr.onclick = () => { location.hash = `#/cgsup/${tr.dataset.id}`; }));
   };
   draw();
