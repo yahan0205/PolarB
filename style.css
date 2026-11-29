@@ -152,7 +152,10 @@ details.log ul { margin: 12px 0 0; padding-left: 20px; display: flex; flex-direc
 .admin-tab-group-label { font-size: 12px; color: var(--faint); margin-right: 4px; white-space: nowrap; }
 
 /* 頂部導覽列「管理」下拉選單：滑鼠移過去／觸碰展開，點項目直接跳到該子頁面。 */
-.nav-dropdown { position: relative; }
+/* #nav 是 display:flex，預設 align-items:stretch 會把這個 span 容器撐高到跟
+   同一列的其他 <a> 一樣高，但 span 裡面的 <a> 本身不會自動置中，會貼在頂部，
+   看起來跟其他項目沒有垂直對齊——這裡讓 span 自己也用 flex 置中內部的 <a>。 */
+.nav-dropdown { position: relative; display: inline-flex; align-items: center; }
 .nav-dropdown-menu {
   display: none; position: absolute; top: 100%; left: 0; z-index: 30;
   background: var(--card); border: 1px solid var(--line); border-radius: 10px;
