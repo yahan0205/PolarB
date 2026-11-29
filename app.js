@@ -3371,7 +3371,12 @@ function cgSupStats(cg, doneRows) {
   for (const s of slots) { if (s.future) continue; total++; if (s.done) completed++; else if (s.overdue) overdue++; else if (s.dueThisMonth) dueNow++; }
   const lastDone = [...doneRows].sort((a, b) => (b.roc_year * 12 + b.roc_month) - (a.roc_year * 12 + a.roc_month))[0] || null;
   const paperDue = doneRows.filter((r) => !r.paper_submitted).length;
-  return { total, completed, overdue, dueNow, ok: overdue === 0, lastDone, paperDue };
+  // total===0：到職還沒多久，連第一次個督的應辦期限都還沒到（slots 全部都是
+  // future），這種情況不算「符合規定」（規定根本還沒輪到他要被檢核），要跟
+  // 「已經有評估過、而且都沒逾期」的真正合規狀態分開，不然會跟剛到職的人
+  // 混在一起變成假的合規數字。
+  const notYetDue = total === 0;
+  return { total, completed, overdue, dueNow, ok: overdue === 0 && !notYetDue, notYetDue, lastDone, paperDue };
 }
 
 let cgSupState = { region: null, status: 'all', supervisor: '全部', onlyPaperDue: false, showResigned: false, q: '', codeSort: 'asc' };
@@ -3399,6 +3404,7 @@ async function viewCgSupervisionList() {
         if (cgSupState.status === 'overdue') return stats.overdue > 0;
         if (cgSupState.status === 'due') return stats.dueNow > 0;
         if (cgSupState.status === 'ok') return stats.ok;
+        if (cgSupState.status === 'notyet') return stats.notYetDue;
         return true;
       });
     // 點表頭可以切換員編遞增/遞減排序，數值感知比對避免「VIP10」排到「VIP2」前面。
@@ -3418,13 +3424,14 @@ async function viewCgSupervisionList() {
         <div><div class="small muted">符合規定</div><div style="font-size:26px;font-weight:700;color:var(--ok)">${allRows.filter((x) => x.ok).length}</div></div>
         <div><div class="small muted">有逾期未辦</div><div style="font-size:26px;font-weight:700;color:var(--bad)">${allRows.filter((x) => x.overdue > 0).length}</div></div>
         <div><div class="small muted">本月應辦</div><div style="font-size:26px;font-weight:700;color:var(--warn)">${allRows.filter((x) => x.dueNow > 0).length}</div></div>
+        <div><div class="small muted">尚未到期</div><div style="font-size:26px;font-weight:700">${allRows.filter((x) => x.notYetDue).length}</div></div>
         <div><div class="small muted">紙本未繳</div><div style="font-size:26px;font-weight:700;color:var(--bad)">${totalPaperDue}</div></div>
       </div>
     </div>
     <div class="card filters">
       <div class="seg" role="group" aria-label="區域">${['全部', ...REGIONS].map((r) => `<button type="button" data-cgsregion="${r}" class="${cgSupState.region === r ? 'on' : ''}">${r}</button>`).join('')}</div>
       <div class="pills">
-        ${[['all', '全部'], ['overdue', '⚠ 有逾期'], ['due', '📅 本月應辦'], ['ok', '✓ 符合規定']].map(([k, l]) => `<button type="button" data-cgsstatus="${k}" class="${cgSupState.status === k ? 'on' : ''}">${l}</button>`).join('')}
+        ${[['all', '全部'], ['overdue', '⚠ 有逾期'], ['due', '📅 本月應辦'], ['ok', '✓ 符合規定'], ['notyet', '尚未到期']].map(([k, l]) => `<button type="button" data-cgsstatus="${k}" class="${cgSupState.status === k ? 'on' : ''}">${l}</button>`).join('')}
       </div>
       <select id="cgsSupSel"><option value="全部">全部主責居督</option>${supervisors.map((s) => opt(s, s, cgSupState.supervisor)).join('')}</select>
       <label class="inline-check"><input type="checkbox" id="cgsShowResigned" ${cgSupState.showResigned ? 'checked' : ''}>顯示離職</label>
@@ -3438,6 +3445,7 @@ async function viewCgSupervisionList() {
         const badge = !c.hire_date ? '<span class="faint small">尚未設定到職日</span>'
           : stats.overdue > 0 ? `<span class="st r-拒絕">⚠ 逾期 ${stats.overdue} 次</span>`
           : stats.dueNow > 0 ? '<span class="st s-問案中">📅 本月應辦</span>'
+          : stats.notYetDue ? '<span class="st s-未成案">尚未到期</span>'
           : '<span class="st s-成案">✓ 符合規定</span>';
         return `<tr class="click" data-id="${c.id}">
           <td class="nowrap">${esc(c.code || '')}</td><td>${esc(c.name)}</td><td>${esc(c.region || '')}</td>
