@@ -3473,7 +3473,27 @@ async function viewCgSupervisionList() {
     $('#cgsOnlyMine').onchange = (e) => { cgSupState.onlyMine = e.target.checked; draw(); };
     $('#cgsShowResigned').onchange = (e) => { cgSupState.showResigned = e.target.checked; draw(); };
     $('#cgsPaperDue').onchange = (e) => { cgSupState.onlyPaperDue = e.target.checked; draw(); };
-    $('#cgsQ').oninput = (e) => { cgSupState.q = e.target.value; draw(); };
+    // 搜尋框跟個案清單那個搜尋框一樣的問題：每次輸入都整個重畫，框本身被換掉、
+    // 焦點跟游標位置跟著不見，打字會像被中斷。比照個案清單的解法：中文組字期間
+    // 不重畫，重畫完後把焦點跟游標位置還原。
+    const cgsQ = $('#cgsQ');
+    let cgsQComposing = false;
+    const scheduleCgsDraw = () => {
+      clearTimeout(draw._t);
+      draw._t = setTimeout(() => {
+        const cursor = cgsQ.selectionStart;
+        draw();
+        const el = $('#cgsQ');
+        if (el) { el.focus(); el.setSelectionRange(cursor, cursor); }
+      }, 250);
+    };
+    cgsQ.addEventListener('compositionstart', () => { cgsQComposing = true; });
+    cgsQ.addEventListener('compositionend', () => { cgsQComposing = false; cgSupState.q = cgsQ.value; scheduleCgsDraw(); });
+    cgsQ.oninput = (e) => {
+      cgSupState.q = e.target.value;
+      if (cgsQComposing) return;
+      scheduleCgsDraw();
+    };
     $('#th-cgscode').onclick = () => { cgSupState.codeSort = cgSupState.codeSort === 'asc' ? 'desc' : 'asc'; draw(); };
     $$('tr.click').forEach((tr) => (tr.onclick = () => { location.hash = `#/cgsup/${tr.dataset.id}`; }));
     $('#cgsListNew')?.addEventListener('click', () => openCgSupPicker(editableCgs));
