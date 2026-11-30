@@ -1711,6 +1711,16 @@ async function viewVisitAudit() {
 // 稽核的個案名單改用「個案清單」（case_roster，常態恆存的主檔），不是每月快照——
 // case_roster 現在由每日自動同步（sync/scripts/daily-sync-case-summary.js）持續
 // 維護最新名單，不需要使用者再手動上傳。
+// 「提前或延後辦理」說明不進 visit_audit_cache（會隨時被填寫更新，不像訪視紀錄
+// 一天才變一次），任何頁面只要會顯示家電訪缺漏/逾期狀態，就都要呼叫這個函式重新
+// 抓一份最新的蓋上去，不能只讀稽核快取——不然已說明的照樣會被當成還沒處理。
+async function fetchVisitNotesMap() {
+  try {
+    const notes = await db.all('rk_visit_notes', {});
+    return new Map(notes.map((n) => [visitExcuseKey(n.national_id, n.month, n.deficiency_type), n]));
+  } catch { return new Map(); /* 說明表讀取失敗，視同沒有任何說明 */ }
+}
+
 async function loadVisitAudit() {
   const [roster, visitBatches] = await Promise.all([
     db.all('case_roster', {}),
@@ -1724,14 +1734,10 @@ async function loadVisitAudit() {
   const todayMonth = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
   // 改用共用快取（見 sql/25_visit_audit_cache.sql）：同一天內大家開頁面看到的
   // 都是同一份算好的結果，不用每個人每次都重抓全部 rk_visits、重算一次。
-  const audit = await getCachedOrComputeAudit(casesByNid, roster, visitBatches, todayMonth);
-  // 「提前或延後辦理」說明不進快取（會隨時被填寫更新，不像訪視紀錄一天才變一次），
-  // 每次都重新抓一份最新的蓋上去，讀取失敗也不擋主要稽核結果顯示。
-  let notesMap = new Map();
-  try {
-    const notes = await db.all('rk_visit_notes', {});
-    notesMap = new Map(notes.map((n) => [visitExcuseKey(n.national_id, n.month, n.deficiency_type), n]));
-  } catch { /* 說明表讀取失敗，視同沒有任何說明 */ }
+  const [audit, notesMap] = await Promise.all([
+    getCachedOrComputeAudit(casesByNid, roster, visitBatches, todayMonth),
+    fetchVisitNotesMap(),
+  ]);
   return { ...audit, notesMap };
 }
 
@@ -2030,7 +2036,13 @@ async function loadCaseRosterBase() {
 async function loadCaseAudit(base) {
   const { casesByNid, roster, visitBatches, todayMonth } = base;
   // 改用共用快取（見 sql/25_visit_audit_cache.sql），理由同 loadVisitAudit()。
-  return getCachedOrComputeAudit(casesByNid, roster, visitBatches, todayMonth);
+  // notesMap 一定要跟著補上，不然這個頁面的「家訪逾期／本月電訪缺漏」統計跟
+  // 個案列表都不會排除已標記「提前或延後辦理」的筆數。
+  const [audit, notesMap] = await Promise.all([
+    getCachedOrComputeAudit(casesByNid, roster, visitBatches, todayMonth),
+    fetchVisitNotesMap(),
+  ]);
+  return { ...audit, notesMap };
 }
 
 async function viewCases() {
