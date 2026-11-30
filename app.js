@@ -1798,7 +1798,7 @@ async function drawVisitList(box, audit) {
         <td>${excused ? '<span class="chip">⇄ 已說明</span>' : `<span class="st ${it.type === '家訪逾期' ? 'r-拒絕' : 's-問案中'}">${it.type}</span>`}</td>
         <td>
           <input type="text" class="vnote" data-nid="${esc(it.r.nationalId)}" data-m="${it.m}" data-type="${esc(it.type)}" value="${esc(n?.note || '')}" placeholder="例：已電聯家屬確認" style="width:100%;margin-bottom:4px">
-          <label class="inline-check small"><input type="checkbox" class="vexcuse" data-nid="${esc(it.r.nationalId)}" data-m="${it.m}" data-type="${esc(it.type)}" ${excused ? 'checked' : ''}>提前或延後辦理（不列入缺漏/逾期，需填寫原因）</label>
+          <label class="inline-check small"${isAdmin() ? '' : ' title="僅管理者可以勾選"'}><input type="checkbox" class="vexcuse" data-nid="${esc(it.r.nationalId)}" data-m="${it.m}" data-type="${esc(it.type)}" ${excused ? 'checked' : ''} ${isAdmin() ? '' : 'disabled'}>提前或延後辦理（不列入缺漏/逾期，需填寫原因）</label>
           <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px">${VISIT_EXCUSE_PHRASES.map((p) => `<button type="button" class="btn small vphrase" data-phrase="${esc(p)}">${esc(p)}</button>`).join('')}</div>
         </td></tr>`;
     }).join('') || '<tr><td colspan="5" class="empty">目前沒有缺漏項目。</td></tr>'}</tbody></table></div>`;
@@ -1817,6 +1817,7 @@ async function drawVisitList(box, audit) {
   });
   $$('.vexcuse').forEach((cb) => {
     cb.onchange = async () => {
+      if (!isAdmin()) { cb.checked = !cb.checked; toast('僅管理者可以勾選「提前或延後辦理」', true); return; }
       const row = cb.closest('tr');
       const noteInput = $('.vnote', row);
       if (cb.checked && !noteInput.value.trim()) {
@@ -1834,8 +1835,12 @@ async function drawVisitList(box, audit) {
       const noteInput = $('.vnote', row);
       const cb = $('.vexcuse', row);
       noteInput.value = noteInput.value.trim() ? `${noteInput.value.trim()}；${btn.dataset.phrase}` : btn.dataset.phrase;
-      cb.checked = true;
-      await saveNote(cb.dataset.nid, cb.dataset.m, cb.dataset.type, { excused: true, note: noteInput.value.trim() });
+      if (isAdmin()) {
+        cb.checked = true;
+        await saveNote(cb.dataset.nid, cb.dataset.m, cb.dataset.type, { excused: true, note: noteInput.value.trim() });
+      } else {
+        await saveNote(cb.dataset.nid, cb.dataset.m, cb.dataset.type, { note: noteInput.value.trim() });
+      }
       drawVisitList(box, audit);
     };
   });
