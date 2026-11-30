@@ -33,6 +33,7 @@ button, input, select, textarea { font: inherit; }
 .btn.primary:hover { background: var(--accent-d); }
 .btn.danger { background: var(--bad-strong); border-color: var(--bad-strong); color: #fff; font-weight: 500; }
 .btn.ghost-danger { color: var(--bad); border-color: #E6B8B1; }
+.btn.ok { background: var(--ok); border-color: var(--ok); color: #fff; font-weight: 500; }
 .btn.small { min-height: 34px; padding: 5px 12px; font-size: 13px; }
 .btn:disabled { opacity: .5; cursor: default; }
 button.link { background: none; border: 0; color: var(--accent); cursor: pointer; padding: 6px 8px; font-size: 13px; }

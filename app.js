@@ -3526,17 +3526,16 @@ async function viewCgSupervisionDetail(cgId) {
   $('#cgsNew')?.addEventListener('click', () => openCgSupRecordModal(cg, null, refresh));
 
   const { slots, extraDone } = evaluateCgSupervisions(cg, rows);
-  // 紙本已繳交如果是勾錯的，要能復原——有紙本勾稽權限的人可以直接點這個標籤
-  // 取消勾選（會先跳確認視窗，避免手滑誤觸）；沒有權限的人仍然只能看到唯讀標籤。
-  // 這裡跟上面時間軸「逾期/本月應辦」那顆一鍵按鈕，字都統一寫「紙本已繳交」——
-  // 差別只在於這一列底下的個督紀錄本來就已經存在了，點擊只補紙本欄位，不會
-  // 再新增一筆重複的個督紀錄（新增已經在一鍵按鈕那邊做過了）。
+  // 紙本已繳交的按鈕外觀全站統一：未繳交＝紅色（跟逾期時間軸那顆一鍵按鈕同一個
+  // 樣式），已繳交＝同樣大小外觀、顏色改綠色；再點一次綠色按鈕會跳確認視窗問是否
+  // 取消勾稽，確定後變回紅色（紙本未繳）。沒有紙本勾稽權限的人看到的仍然是唯讀
+  // 標籤，不能點擊切換。
   const paperChip = (r) => r.paper_submitted
     ? (canPaper
-        ? `<button type="button" class="tag" style="background:var(--ok-bg);color:var(--ok);cursor:pointer" data-cgsunpaper="${r.id}" title="點擊取消紙本已繳交">紙本已繳交 ✕</button>`
+        ? `<button type="button" class="btn small ok" data-cgsunpaper="${r.id}" title="點擊取消紙本已繳交">紙本已繳交</button>`
         : `<span class="tag" style="background:var(--ok-bg);color:var(--ok)">紙本已繳交</span>`)
     : canPaper
-      ? `<button type="button" class="btn small" data-cgspaper="${r.id}">紙本已繳交</button>`
+      ? `<button type="button" class="btn small danger" data-cgspaper="${r.id}">紙本已繳交</button>`
       : `<span class="tag" style="background:var(--warn-bg);color:var(--warn)">紙本未繳</span>`;
   // 誤植的個督紀錄要能刪除——跟記錄個督同一個權限（canRecord：本區居督或管理者），
   // 點了會先跳確認視窗說明是哪一筆（年月），避免手滑誤刪。
@@ -3548,10 +3547,10 @@ async function viewCgSupervisionDetail(cgId) {
       action = `${paperChip(s.doneRow)}${delBtn(s.doneRow)}`;
     } else if (s.overdue) {
       cls = 'overdue'; result = '⚠ 逾期未辦';
-      action = canRecord ? `<button type="button" class="btn small danger" data-cgsrecord="${s.dueByTotal}">${canPaper ? '紙本已繳交' : '記錄個督'}</button>` : '';
+      action = canRecord ? `<button type="button" class="btn small ${canPaper ? 'danger' : ''}" data-cgsrecord="${s.dueByTotal}">${canPaper ? '紙本已繳交' : '記錄個督'}</button>` : '';
     } else if (s.dueThisMonth) {
       cls = 'due'; result = '📅 本月應辦';
-      action = canRecord ? `<button type="button" class="btn small" data-cgsrecord="${s.dueByTotal}">${canPaper ? '紙本已繳交' : '記錄個督'}</button>` : '';
+      action = canRecord ? `<button type="button" class="btn small ${canPaper ? 'danger' : ''}" data-cgsrecord="${s.dueByTotal}">${canPaper ? '紙本已繳交' : '記錄個督'}</button>` : '';
     } else {
       cls = 'future'; result = `應於 ${rocMonthKeyOf(s.dueByTotal)} 前辦理`;
       action = '<button type="button" class="btn small" disabled>未到期</button>';
