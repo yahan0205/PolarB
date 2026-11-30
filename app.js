@@ -3526,8 +3526,12 @@ async function viewCgSupervisionDetail(cgId) {
   $('#cgsNew')?.addEventListener('click', () => openCgSupRecordModal(cg, null, refresh));
 
   const { slots, extraDone } = evaluateCgSupervisions(cg, rows);
+  // 紙本已繳交如果是勾錯的，要能復原——有紙本勾稽權限的人可以直接點這個標籤
+  // 取消勾選（會先跳確認視窗，避免手滑誤觸）；沒有權限的人仍然只能看到唯讀標籤。
   const paperChip = (r) => r.paper_submitted
-    ? `<span class="tag" style="background:var(--ok-bg);color:var(--ok)">紙本已繳交</span>`
+    ? (canPaper
+        ? `<button type="button" class="tag" style="background:var(--ok-bg);color:var(--ok);cursor:pointer" data-cgsunpaper="${r.id}" title="點擊取消紙本已繳交">紙本已繳交 ✕</button>`
+        : `<span class="tag" style="background:var(--ok-bg);color:var(--ok)">紙本已繳交</span>`)
     : canPaper
       ? `<button type="button" class="btn small" data-cgspaper="${r.id}">標記紙本已繳</button>`
       : `<span class="tag" style="background:var(--warn-bg);color:var(--warn)">紙本未繳</span>`;
@@ -3583,6 +3587,20 @@ async function viewCgSupervisionDetail(cgId) {
   $$('[data-cgspaper]').forEach((b) => (b.onclick = async () => {
     try { await db.update('caregiver_supervisions', Number(b.dataset.cgspaper), { paper_submitted: true, paper_submitted_at: new Date().toISOString(), paper_submitted_by_staff_id: me.id }); toast('已標記紙本已繳交'); refresh(); }
     catch (e) { toast(e.message, true); }
+  }));
+  $$('[data-cgsunpaper]').forEach((b) => (b.onclick = () => {
+    modal(`<h2>取消紙本已繳交</h2><p>確定要取消這筆個督的「紙本已繳交」標記嗎？取消後會改回「紙本未繳」，個督紀錄本身不會被刪除。</p>
+      <div class="acts"><button type="button" class="btn" data-cancel>取消</button><button type="button" class="btn ghost-danger" data-confirm>確認取消標記</button></div>`,
+    (box, close) => {
+      $('[data-cancel]', box).onclick = close;
+      $('[data-confirm]', box).onclick = async () => {
+        close();
+        try {
+          await db.update('caregiver_supervisions', Number(b.dataset.cgsunpaper), { paper_submitted: false, paper_submitted_at: null, paper_submitted_by_staff_id: null });
+          toast('已取消紙本已繳交標記'); refresh();
+        } catch (e) { toast(e.message, true); }
+      };
+    });
   }));
 }
 
