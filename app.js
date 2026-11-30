@@ -313,13 +313,13 @@ function drawNav() {
     ['report', '#/report', '派案紀錄', /^#\/report/],
     ['stats', '#/stats', '統計', /^#\/stats/],
     ['visitaudit', '#/visitaudit', '家電訪稽核', /^#\/visitaudit/],
-    ['reports', '#/reports', '報表中心', /^#\/reports/],
     ['todos', '#/todos', `待辦事項${pendingMyTodos ? `<span class="badge-n">${pendingMyTodos}</span>` : ''}`, /^#\/todos/],
     ['cgaudit', '#/cgaudit', '居服員稽核', /^#\/cgaudit/],
     ['cgsup', '#/cgsup', '個督檢核', /^#\/cgsup/],
     ['judge', '#/judge', `拒案判定${pendingJudge ? `<span class="badge-n">${pendingJudge}</span>` : ''}`, /^#\/judge/],
     ['synclog', '#/synclog', '同步紀錄', /^#\/synclog/],
     ['admin', '#/admin', '管理', /^#\/admin/],
+    ['reports', '#/reports', '報表中心', /^#\/reports/],
   ];
   const items = allItems.filter(([key]) => canSeePage(key));
   // 「管理」改成下拉選單：滑鼠移過去／觸碰展開，分組直接列出帳號/權限/資料庫
@@ -2766,9 +2766,9 @@ async function viewAdmin(tab) {
 // 兩邊都要記得加。
 const PAGE_LIST = [
   { key: 'inquiries', label: '問案' }, { key: 'cases', label: '個案清單' }, { key: 'report', label: '派案紀錄' },
-  { key: 'stats', label: '統計' }, { key: 'visitaudit', label: '家電訪稽核' }, { key: 'reports', label: '報表中心' }, { key: 'todos', label: '待辦事項' },
+  { key: 'stats', label: '統計' }, { key: 'visitaudit', label: '家電訪稽核' }, { key: 'todos', label: '待辦事項' },
   { key: 'cgaudit', label: '居服員稽核' }, { key: 'cgsup', label: '個督檢核' }, { key: 'judge', label: '拒案判定' },
-  { key: 'synclog', label: '同步紀錄' }, { key: 'admin', label: '管理' },
+  { key: 'synclog', label: '同步紀錄' }, { key: 'admin', label: '管理' }, { key: 'reports', label: '報表中心' },
 ];
 const PAGE_PERM_ROLES = [['supervisor', '督導'], ['director', '主任'], ['admin', '管理者'], ['clerk', '行政']];
 async function viewPagePermAdmin() {
