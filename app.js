@@ -3528,18 +3528,24 @@ async function viewCgSupervisionDetail(cgId) {
   const { slots, extraDone } = evaluateCgSupervisions(cg, rows);
   // 紙本已繳交如果是勾錯的，要能復原——有紙本勾稽權限的人可以直接點這個標籤
   // 取消勾選（會先跳確認視窗，避免手滑誤觸）；沒有權限的人仍然只能看到唯讀標籤。
+  // 這裡跟上面時間軸「逾期/本月應辦」那顆一鍵按鈕，字都統一寫「紙本已繳交」——
+  // 差別只在於這一列底下的個督紀錄本來就已經存在了，點擊只補紙本欄位，不會
+  // 再新增一筆重複的個督紀錄（新增已經在一鍵按鈕那邊做過了）。
   const paperChip = (r) => r.paper_submitted
     ? (canPaper
         ? `<button type="button" class="tag" style="background:var(--ok-bg);color:var(--ok);cursor:pointer" data-cgsunpaper="${r.id}" title="點擊取消紙本已繳交">紙本已繳交 ✕</button>`
         : `<span class="tag" style="background:var(--ok-bg);color:var(--ok)">紙本已繳交</span>`)
     : canPaper
-      ? `<button type="button" class="btn small" data-cgspaper="${r.id}">標記紙本已繳</button>`
+      ? `<button type="button" class="btn small" data-cgspaper="${r.id}">紙本已繳交</button>`
       : `<span class="tag" style="background:var(--warn-bg);color:var(--warn)">紙本未繳</span>`;
+  // 誤植的個督紀錄要能刪除——跟記錄個督同一個權限（canRecord：本區居督或管理者），
+  // 點了會先跳確認視窗說明是哪一筆（年月），避免手滑誤刪。
+  const delBtn = (r) => canRecord ? `<button type="button" class="btn small ghost-danger" data-cgsdel="${r.id}" data-cgsdelym="${r.roc_year}/${String(r.roc_month).padStart(2, '0')}" title="刪除這筆個督紀錄">刪除</button>` : '';
   const slotHtml = slots.map((s) => {
     let cls, result, action;
     if (s.done) {
       cls = 'done'; result = `✓ 已於 ${rocMonthKeyOf(s.doneTotal)} 辦理`;
-      action = paperChip(s.doneRow);
+      action = `${paperChip(s.doneRow)}${delBtn(s.doneRow)}`;
     } else if (s.overdue) {
       cls = 'overdue'; result = '⚠ 逾期未辦';
       action = canRecord ? `<button type="button" class="btn small danger" data-cgsrecord="${s.dueByTotal}">${canPaper ? '紙本已繳交' : '記錄個督'}</button>` : '';
@@ -3563,7 +3569,7 @@ async function viewCgSupervisionDetail(cgId) {
     ${slots.length ? slotHtml : '<p class="muted small">目前無應辦個督。</p>'}
   </div>
   ${extraDone.length ? `<div class="card" style="margin-top:16px"><h2 style="margin:0 0 10px">不定期個督</h2>
-    ${extraDone.map((r) => `<div class="chip" style="margin-bottom:6px">${r.roc_year}/${String(r.roc_month).padStart(2, '0')}${r.paper_submitted ? '' : '　<span style="color:var(--warn)">紙本未繳</span>'}</div>`).join('')}
+    ${extraDone.map((r) => `<div style="display:flex;align-items:center;gap:12px;margin-bottom:6px"><span class="chip" style="margin:0">${r.roc_year}/${String(r.roc_month).padStart(2, '0')}</span>${paperChip(r)}${delBtn(r)}</div>`).join('')}
   </div>` : ''}`;
 
   // 逾期/本月應辦的時間軸列表直接一鍵完成，不用再跳一次輸入年月的視窗——年月
@@ -3599,6 +3605,18 @@ async function viewCgSupervisionDetail(cgId) {
           await db.update('caregiver_supervisions', Number(b.dataset.cgsunpaper), { paper_submitted: false, paper_submitted_at: null, paper_submitted_by_staff_id: null });
           toast('已取消紙本已繳交標記'); refresh();
         } catch (e) { toast(e.message, true); }
+      };
+    });
+  }));
+  $$('[data-cgsdel]').forEach((b) => (b.onclick = () => {
+    modal(`<h2>刪除個督紀錄</h2><p>確定要刪除「${esc(b.dataset.cgsdelym)}」這筆個督紀錄嗎？刪除後無法復原，若紙本已繳交的標記也會一併刪除。</p>
+      <div class="acts"><button type="button" class="btn" data-cancel>取消</button><button type="button" class="btn ghost-danger" data-confirm>確認刪除</button></div>`,
+    (box, close) => {
+      $('[data-cancel]', box).onclick = close;
+      $('[data-confirm]', box).onclick = async () => {
+        close();
+        try { await db.remove('caregiver_supervisions', Number(b.dataset.cgsdel)); toast('已刪除這筆個督紀錄'); refresh(); }
+        catch (e) { toast(e.message, true); }
       };
     });
   }));
