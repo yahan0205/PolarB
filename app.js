@@ -1809,6 +1809,10 @@ async function drawVisitList(box, audit) {
       await db.upsert('rk_visit_notes', {
         national_id: nid, month: m, deficiency_type: type, updated_by_name: me.name, ...patch,
       }, 'national_id,month,deficiency_type');
+      // 重畫清單用的是同一個 audit.notesMap，upsert 完要就地更新，不然畫面會用舊的
+      // notesMap 重畫，看起來像沒存到勾選，要重新整理網頁才會顯示最新狀態。
+      const key = visitExcuseKey(nid, m, type);
+      notesMap.set(key, { ...(notesMap.get(key) || {}), national_id: nid, month: m, deficiency_type: type, updated_by_name: me.name, ...patch });
       toast('已儲存');
     } catch (e) { toast(e.message, true); }
   };
