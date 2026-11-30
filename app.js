@@ -1269,8 +1269,13 @@ async function renderDispatchReport(box, state, redraw) {
   if (state.region === null) state.region = me.region || '淡水';
   const y = state.year + 1911;
   const rows = await db.all('matches_v', { contact_date: `gte.${y}-01-01`, and: `(contact_date.lte.${y}-12-31)`, order: 'contact_date,id' });
-  const mine = rows.filter((m) => m.region === state.region);
+  const mine = state.region === '全部' ? rows : rows.filter((m) => m.region === state.region);
   const by = new Map();
+  // 先把這個區域（或「全部」）的居服員整批放進去，不論今年有沒有被派案到——
+  // 評鑑報表要看到完整名單，沒有媒合紀錄的留白即可，不能因為沒派到就整個人
+  // 從報表上消失，不然名單筆數對不起來。
+  const cgInScope = state.region === '全部' ? L.cg : L.cg.filter((c) => c.region === state.region);
+  for (const c of cgInScope) by.set(c.id, { name: c.name, code: c.code, months: Array.from({ length: 12 }, () => []), acc: 0, v: 0, rej: 0 });
   for (const m of mine) {
     if (!by.has(m.caregiver_id)) by.set(m.caregiver_id, { name: m.caregiver_name, code: m.caregiver_code, months: Array.from({ length: 12 }, () => []), acc: 0, v: 0, rej: 0 });
     const g = by.get(m.caregiver_id);
@@ -1285,7 +1290,7 @@ async function renderDispatchReport(box, state, redraw) {
   <div class="head"><div><h1>居服員派案紀錄</h1><div class="muted small" style="margin-top:4px">由媒合紀錄自動產生</div></div>
     <div class="right"><button type="button" class="btn" id="csv">匯出 Excel（CSV）</button></div></div>
   <div class="filters">
-    <div class="seg" role="group" aria-label="區域">${REGIONS.map((r) => `<button type="button" data-region="${r}" class="${state.region === r ? 'on' : ''}">${r}</button>`).join('')}</div>
+    <div class="seg" role="group" aria-label="區域">${['全部', ...REGIONS].map((r) => `<button type="button" data-region="${r}" class="${state.region === r ? 'on' : ''}">${r}</button>`).join('')}</div>
     <label class="inline-check">年度 <select id="ryear">${years.map((k) => opt(k, `${k} 年`, state.year)).join('')}</select></label>
   </div>
   <div class="legend"><span><span class="mk ok">v</span> 接受</span><span><span class="mk bad">X</span> 拒絕，主任判定列為拒案</span><span><span class="mk gray">X</span> 拒絕，不列為拒案或待判定</span><span><span class="mk wait">?</span> 待回覆</span></div>
