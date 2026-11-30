@@ -3351,6 +3351,14 @@ function evaluateCgSupervisions(cg, doneRows) {
     if (dueBy > limitTotal) break;
     let found = null;
     for (const mo of doneMos) { if (!usedDone.has(mo) && mo > prevTotal && mo <= dueBy) { found = mo; usedDone.add(mo); break; } }
+    if (!found) {
+      // 標記「提前或延後辦理」的紀錄：完成月份即使超出這一格原本的應辦區間，
+      // 仍然算是這一格的完成紀錄（依時間序往後抓最早一筆尚未配對、且有標記
+      // 的紀錄），不讓它被下一格搶走、這一格也不會卡成永久逾期。
+      for (const mo of doneMos) {
+        if (!usedDone.has(mo) && mo > prevTotal && doneByMonth.get(mo).off_schedule) { found = mo; usedDone.add(mo); break; }
+      }
+    }
     const pastDue = dueBy <= effNowTotal;
     slots.push({
       seq: i + 1, dueByTotal: dueBy, windowStartTotal: prevTotal + 1,
@@ -3560,11 +3568,16 @@ async function viewCgSupervisionDetail(cgId) {
   // 誤植的個督紀錄要能刪除——跟記錄個督同一個權限（canRecord：本區居督或管理者），
   // 點了會先跳確認視窗說明是哪一筆（年月），避免手滑誤刪。
   const delBtn = (r) => canRecord ? `<button type="button" class="btn small ghost-danger" data-cgsdel="${r.id}" data-cgsdelym="${r.roc_year}/${String(r.roc_month).padStart(2, '0')}" title="刪除這筆個督紀錄">刪除</button>` : '';
+  // 標記「提前或延後辦理」的紀錄，連同備註一起顯示，讓看的人知道這一格完成
+  // 得比較早/晚是有原因的，不是系統算錯。
+  const noteTag = (r) => r?.off_schedule
+    ? `<div class="small muted" style="flex-basis:100%">⇄ 提前或延後辦理${r.note ? `：${esc(r.note)}` : ''}</div>`
+    : (r?.note ? `<div class="small muted" style="flex-basis:100%">${esc(r.note)}</div>` : '');
   const slotHtml = slots.map((s) => {
     let cls, result, action;
     if (s.done) {
       cls = 'done'; result = `✓ 已於 ${rocMonthKeyOf(s.doneTotal)} 辦理`;
-      action = `${paperChip(s.doneRow)}${delBtn(s.doneRow)}`;
+      action = `${paperChip(s.doneRow)}${delBtn(s.doneRow)}${noteTag(s.doneRow)}`;
     } else if (s.overdue) {
       cls = 'overdue'; result = '⚠ 逾期未辦';
       action = canRecord ? `<button type="button" class="btn small ${canPaper ? 'danger' : ''}" data-cgsrecord="${s.dueByTotal}">${canPaper ? '紙本已繳交' : '記錄個督'}</button>` : '';
@@ -3588,7 +3601,7 @@ async function viewCgSupervisionDetail(cgId) {
     ${slots.length ? slotHtml : '<p class="muted small">目前無應辦個督。</p>'}
   </div>
   ${extraDone.length ? `<div class="card" style="margin-top:16px"><h2 style="margin:0 0 10px">不定期個督</h2>
-    ${extraDone.map((r) => `<div style="display:flex;align-items:center;gap:12px;margin-bottom:6px"><span class="chip" style="margin:0">${r.roc_year}/${String(r.roc_month).padStart(2, '0')}</span>${paperChip(r)}${delBtn(r)}</div>`).join('')}
+    ${extraDone.map((r) => `<div style="display:flex;align-items:center;gap:12px;margin-bottom:6px;flex-wrap:wrap"><span class="chip" style="margin:0">${r.roc_year}/${String(r.roc_month).padStart(2, '0')}</span>${paperChip(r)}${delBtn(r)}${noteTag(r)}</div>`).join('')}
   </div>` : ''}`;
 
   // 逾期/本月應辦的時間軸列表直接一鍵完成，不用再跳一次輸入年月的視窗——年月
@@ -3641,6 +3654,12 @@ async function viewCgSupervisionDetail(cgId) {
   }));
 }
 
+// 「提前或延後辦理」常用原因罐頭片語，方便居督快速帶入備註，不用每次手打。
+const CG_SUP_OFF_SCHEDULE_PHRASES = [
+  '配合居服員班表調整', '配合個案/家屬時間調整', '居服員請假順延',
+  '個案臨時住院或外出就醫', '居督排程/人力調整', '天候或交通因素延後',
+];
+
 function openCgSupRecordModal(cg, prefill, afterDone) {
   const thisRocYear = new Date().getFullYear() - 1911;
   const y0 = prefill?.roc_year || thisRocYear, m0 = prefill?.roc_month || (new Date().getMonth() + 1);
@@ -3651,20 +3670,30 @@ function openCgSupRecordModal(cg, prefill, afterDone) {
         <label class="f">完成月份 <span class="req">*</span><input type="number" name="roc_month" value="${m0}" min="1" max="12"></label>
       </div>
       <label class="f spanall">備註<textarea name="note" style="min-height:70px"></textarea></label>
+      <label class="inline-check"><input type="checkbox" name="off_schedule">提前或延後辦理（不列入逾期，需填寫原因）</label>
+      <div class="small muted spanall">常用原因：${CG_SUP_OFF_SCHEDULE_PHRASES.map((p) => `<button type="button" class="btn small" data-cgsphrase="${esc(p)}" style="margin:2px 4px 0 0">${esc(p)}</button>`).join('')}</div>
       ${canCheckCgSupPaper() ? '<label class="inline-check"><input type="checkbox" name="paper_submitted">紙本已繳交</label>' : ''}
       <p class="err-text" id="cgsmerr" hidden></p>
     </div>
     <div class="acts"><button type="button" class="btn" data-no>取消</button><button type="button" class="btn primary" data-yes>記錄</button></div>`,
   (m, close) => {
     $('[data-no]', m).onclick = close;
+    $$('[data-cgsphrase]', m).forEach((b) => (b.onclick = () => {
+      const ta = $('[name=note]', m);
+      ta.value = ta.value.trim() ? `${ta.value.trim()}、${b.dataset.cgsphrase}` : b.dataset.cgsphrase;
+      $('[name=off_schedule]', m).checked = true;
+    }));
     $('[data-yes]', m).onclick = async () => {
       const er = $('#cgsmerr', m); er.hidden = true;
       const roc_year = Number($('[name=roc_year]', m).value), roc_month = Number($('[name=roc_month]', m).value);
       if (!roc_year || roc_year < 100 || roc_year > 150) { er.textContent = '請填寫正確的民國年份'; er.hidden = false; return; }
       if (!roc_month || roc_month < 1 || roc_month > 12) { er.textContent = '請填寫正確的月份（1–12）'; er.hidden = false; return; }
+      const note = $('[name=note]', m).value.trim() || null;
+      const offSchedule = $('[name=off_schedule]', m).checked;
+      if (offSchedule && !note) { er.textContent = '標記提前或延後辦理時，請在備註填寫原因'; er.hidden = false; return; }
       const paperChecked = $('[name=paper_submitted]', m)?.checked;
       const body = {
-        caregiver_id: cg.id, roc_year, roc_month, note: $('[name=note]', m).value.trim() || null,
+        caregiver_id: cg.id, roc_year, roc_month, note, off_schedule: offSchedule,
         created_by_staff_id: me.id,
         ...(paperChecked ? { paper_submitted: true, paper_submitted_at: new Date().toISOString(), paper_submitted_by_staff_id: me.id } : {}),
       };
