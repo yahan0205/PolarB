@@ -1695,7 +1695,7 @@ function auditCases(rosterByNid, records, asOfMonth) {
   return { results, logMinMonth, logMaxMonth, excludedCount };
 }
 
-let visitListState = { owner: '全部', sortDir: 'asc' };
+let visitListState = { owner: '全部', month: '全部', sortDir: 'asc' };
 
 /* ================= 家電訪稽核（原本是「個案比對」裡的一個頁籤，拆成獨立頁面；
    「個案比對」其餘功能——手動上傳個案總表比對問案、疑似漏填/案號待確認——已經
@@ -1787,7 +1787,12 @@ async function drawVisitList(box, audit) {
   // 列管個案；真正的總部主任/管理者（region 是空的）跟系統同步帳號、測試帳號則都
   // 沒有設定區域，正好排除掉。用 L.staff 本來就依角色/員編排好的順序，不用再額外排序。
   const owners = L.staff.filter((s) => s.active && s.role !== 'clerk' && s.region).map((s) => s.name);
-  const items = visitListState.owner === '全部' ? allItems : allItems.filter((i) => i.r.owner === visitListState.owner);
+  // 月份選單直接從目前有缺漏/逾期項目的月份反推即可——跟督導選單不同，這裡本來
+  // 就只需要「有東西可以篩」的月份,不用擔心某個月沒資料就消失(消失正是對的)。
+  const months = [...new Set(allItems.map((i) => i.m))].sort().reverse();
+  const items = allItems
+    .filter((i) => visitListState.owner === '全部' || i.r.owner === visitListState.owner)
+    .filter((i) => visitListState.month === '全部' || i.m === visitListState.month);
   const dir = visitListState.sortDir === 'desc' ? -1 : 1;
   items.sort((a, b) => dir * a.m.localeCompare(b.m) || a.r.owner.localeCompare(b.r.owner) || a.r.name.localeCompare(b.r.name));
   const sortArrow = visitListState.sortDir === 'desc' ? '▼' : '▲';
@@ -1799,6 +1804,7 @@ async function drawVisitList(box, audit) {
   <div class="muted small" style="margin-bottom:8px">電訪缺漏 ${activeCount('電訪缺漏')} 筆　家訪缺漏 ${activeCount('家訪缺漏')} 筆　家訪逾期 ${activeCount('家訪逾期')} 筆</div>
   <div class="card filters" style="margin-bottom:10px">
     <label class="inline-check">主責督導 <select id="vlOwner">${opt('全部', '全部', visitListState.owner)}${owners.map((o) => opt(o, o, visitListState.owner)).join('')}</select></label>
+    <label class="inline-check">月份 <select id="vlMonth">${opt('全部', '全部', visitListState.month)}${months.map((m) => opt(m, fmtMonth(m), visitListState.month)).join('')}</select></label>
   </div>
   <div class="tbox"><table class="t"><thead><tr><th>主責督導</th><th>姓名</th><th id="th-vmonth" style="cursor:pointer;user-select:none" title="點擊排序">月份 <span class="small muted">${sortArrow}</span></th><th>缺漏類型</th><th>原因說明／提前或延後辦理</th></tr></thead>
     <tbody>${items.map((it) => {
@@ -1814,6 +1820,7 @@ async function drawVisitList(box, audit) {
         </td></tr>`;
     }).join('') || '<tr><td colspan="5" class="empty">目前沒有缺漏項目。</td></tr>'}</tbody></table></div>`;
   $('#vlOwner').onchange = (e) => { visitListState.owner = e.target.value; drawVisitList(box, audit); };
+  $('#vlMonth').onchange = (e) => { visitListState.month = e.target.value; drawVisitList(box, audit); };
   $('#th-vmonth').onclick = () => { visitListState.sortDir = visitListState.sortDir === 'desc' ? 'asc' : 'desc'; drawVisitList(box, audit); };
   const saveNote = async (nid, m, type, patch) => {
     try {
