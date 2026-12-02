@@ -1709,7 +1709,11 @@ async function viewVisitAudit() {
     <div class="seg" role="group" aria-label="家電訪子頁籤">${[['list', '缺漏清單'], ['stats', '統計'], ['import', '匯入與批次']].map(([k, l]) => `<button type="button" data-ccvsub="${k}" class="${visitAuditState.sub === k ? 'on' : ''}">${l}</button>`).join('')}</div>
   </div>
   <div id="cc-visits-body"><p class="muted">載入中…</p></div>`;
-  $$('[data-ccvsub]').forEach((b) => (b.onclick = () => { visitAuditState.sub = b.dataset.ccvsub; drawCcVisits($('#cc-visits-body')); }));
+  $$('[data-ccvsub]').forEach((b) => (b.onclick = () => {
+    visitAuditState.sub = b.dataset.ccvsub;
+    $$('[data-ccvsub]').forEach((x) => x.classList.toggle('on', x.dataset.ccvsub === visitAuditState.sub));
+    drawCcVisits($('#cc-visits-body'));
+  }));
   await drawCcVisits($('#cc-visits-body'));
 }
 
