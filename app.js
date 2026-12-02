@@ -1872,6 +1872,7 @@ async function drawVisitList(box, audit) {
   });
 }
 
+let visitStatsState = { month: '全部' };
 function drawVisitStats(box, audit) {
   const { results, notesMap } = audit;
   const agg = new Map();
@@ -1897,14 +1898,19 @@ function drawVisitStats(box, audit) {
   }
   const owners = [...agg.keys()].sort();
   // 每個居督每年每月的缺漏情形：每月初核對上個月的狀況時，直接從這張表看哪個督導哪個月家訪、電訪各缺漏幾筆。
-  // 家訪、電訪分開呈現（不加總），跟個案詳情視窗的逐月表格邏輯一致。
-  const allMonths = [...allMonthsSet].sort();
+  // 家訪、電訪分開呈現（不加總），跟個案詳情視窗的逐月表格邏輯一致。選定特定月份時只顯示
+  // 那一個月，不用每次核對都要橫向捲動整年份。
+  const allMonthsFull = [...allMonthsSet].sort();
+  const allMonths = visitStatsState.month === '全部' ? allMonthsFull : allMonthsFull.filter((m) => m === visitStatsState.month);
   box.innerHTML = `
   <div class="tbox" style="margin-bottom:16px"><table class="t"><thead><tr><th>主責督導</th><th class="num">列管個案數</th><th class="num">電訪缺漏筆數</th><th class="num">家訪缺漏筆數</th><th class="num">家訪逾期筆數</th><th class="num">個案清單未列名</th></tr></thead>
     <tbody>${owners.map((o) => { const a = agg.get(o); return `<tr><td>${esc(o)}</td><td class="num">${a.cases}</td><td class="num">${a.phoneMissing}</td><td class="num">${a.homeMissing}</td><td class="num">${a.homeOverdue}</td><td class="num">${a.unlisted}</td></tr>`; }).join('') || '<tr><td colspan="6" class="empty">無資料</td></tr>'}</tbody></table></div>
+  <div class="card filters" style="margin-bottom:10px">
+    <label class="inline-check">月份 <select id="vsMonth">${opt('全部', '全部', visitStatsState.month)}${allMonthsFull.map((m) => opt(m, fmtMonth(m), visitStatsState.month)).join('')}</select></label>
+  </div>
   <div class="small muted" style="margin-bottom:8px">各督導每月缺漏情形（家訪缺漏／逾期、電訪缺漏分開呈現），方便每月初核對上個月狀況；點數字可以看名單</div>
   <div class="tbox"><table class="t"><thead>
-    <tr><th rowspan="2" style="vertical-align:bottom">督導</th>${allMonths.map((m) => `<th colspan="2" class="num">${fmtMonth(m)}</th>`).join('')}</tr>
+    <tr><th rowspan="2" style="vertical-align:bottom">督導</th>${allMonths.map((m) => `<th colspan="2" class="num" style="text-align:center">${fmtMonth(m)}</th>`).join('')}</tr>
     <tr>${allMonths.map(() => '<th class="num">家訪</th><th class="num">電訪</th>').join('')}</tr>
   </thead>
     <tbody>${owners.map((o) => {
@@ -1917,6 +1923,7 @@ function drawVisitStats(box, audit) {
         return `<td class="num">${homeCell}</td><td class="num">${phoneCell}</td>`;
       }).join('')}</tr>`;
     }).join('') || `<tr><td colspan="${allMonths.length * 2 + 1}" class="empty">無資料</td></tr>`}</tbody></table></div>`;
+  $('#vsMonth').onchange = (e) => { visitStatsState.month = e.target.value; drawVisitStats(box, audit); };
   $$('[data-vsowner]').forEach((btn) => (btn.onclick = async () => {
     const { vsowner, vsmonth, vskind } = btn.dataset;
     const cell = agg.get(vsowner)?.byMonth.get(vsmonth);
