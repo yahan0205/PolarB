@@ -11,7 +11,7 @@ html, body { margin: 0; background: var(--ground); color: var(--ink); font-famil
 a { color: var(--accent); } a:hover { color: var(--accent-d); }
 .wrap { max-width: 100%; margin: 0 auto; padding: 0 32px; }
 main.wrap { padding-top: 24px; padding-bottom: 60px; }
-.muted { color: var(--muted); } .faint { color: var(--faint); } .small { font-size: 13px; }
+.muted { color: var(--muted); } .faint { color: var(--faint); } .small { font-size: 14px; }
 h1 { font-size: 24px; margin: 0; } h2 { font-size: 17px; margin: 0; }
 
 /* header */
@@ -22,8 +22,8 @@ h1 { font-size: 24px; margin: 0; } h2 { font-size: 17px; margin: 0; }
 #nav { display: flex; flex-wrap: wrap; gap: 4px; }
 #nav a { padding: 8px 14px; border-radius: 8px; color: var(--ink2); text-decoration: none; font-size: 14px; }
 #nav a.on { background: var(--accent-l); color: var(--accent-d); font-weight: 500; }
-.badge-n { display: inline-block; min-width: 20px; padding: 0 6px; margin-left: 4px; border-radius: 999px; background: var(--bad-strong); color: #fff; font-size: 12px; text-align: center; }
-.user { margin-left: auto; display: flex; align-items: center; gap: 4px; font-size: 13px; color: var(--ink2); }
+.badge-n { display: inline-block; min-width: 20px; padding: 0 6px; margin-left: 4px; border-radius: 999px; background: var(--bad-strong); color: #fff; font-size: 14px; text-align: center; }
+.user { margin-left: auto; display: flex; align-items: center; gap: 4px; font-size: 14px; color: var(--ink2); }
 
 /* controls */
 button, input, select, textarea { font: inherit; }
@@ -34,19 +34,19 @@ button, input, select, textarea { font: inherit; }
 .btn.danger { background: var(--bad-strong); border-color: var(--bad-strong); color: #fff; font-weight: 500; }
 .btn.ghost-danger { color: var(--bad); border-color: #E6B8B1; }
 .btn.ok { background: var(--ok); border-color: var(--ok); color: #fff; font-weight: 500; }
-.btn.small { min-height: 34px; padding: 5px 12px; font-size: 13px; }
+.btn.small { min-height: 34px; padding: 5px 12px; font-size: 14px; }
 .btn:disabled { opacity: .5; cursor: default; }
-button.link { background: none; border: 0; color: var(--accent); cursor: pointer; padding: 6px 8px; font-size: 13px; }
+button.link { background: none; border: 0; color: var(--accent); cursor: pointer; padding: 6px 8px; font-size: 14px; }
 input[type=text], input[type=search], input[type=date], input[type=email], input[type=password], input[type=number], select, textarea {
   border: 1px solid var(--field); border-radius: 8px; padding: 9px 12px; background: var(--card); color: var(--ink); min-height: 42px; width: 100%;
 }
 textarea { min-height: 80px; resize: vertical; }
 input:focus, select:focus, textarea:focus, .btn:focus-visible, button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-label.f { display: block; font-size: 13px; color: var(--ink2); }
+label.f { display: block; font-size: 14px; color: var(--ink2); }
 label.f > input, label.f > select, label.f > textarea { display: block; margin-top: 4px; }
 label.f .req { color: var(--bad-strong); }
 fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
-legend { font-size: 13px; color: var(--ink2); padding: 0; margin-bottom: 6px; }
+legend { font-size: 14px; color: var(--ink2); padding: 0; margin-bottom: 6px; }
 .checks { display: flex; flex-wrap: wrap; gap: 8px; }
 .checks label { display: flex; align-items: center; gap: 6px; padding: 7px 12px; border: 1px solid var(--field); border-radius: 8px; font-size: 14px; cursor: pointer; background: var(--card); }
 .checks label:has(input:checked) { border-color: var(--accent); background: var(--accent-l); }
@@ -89,22 +89,22 @@ legend { font-size: 13px; color: var(--ink2); padding: 0; margin-bottom: 6px; }
 .tbox { background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: auto; max-height: 72vh; }
 table.t { width: 100%; border-collapse: collapse; }
 table.t thead { position: sticky; top: 0; z-index: 2; }
-table.t th { font-weight: 500; text-align: left; font-size: 13px; color: var(--muted); padding: 10px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; background: #FAFBF9; }
+table.t th { font-weight: 500; text-align: left; font-size: 14px; color: var(--muted); padding: 10px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; background: #FAFBF9; }
 table.t td { padding: 11px 12px; border-bottom: 1px solid var(--line2); font-size: 14px; vertical-align: top; }
 table.t tr:last-child td { border-bottom: 0; }
 table.t tr.click { cursor: pointer; } table.t tr.click:hover td { background: #F7F9F6; }
 table.t td.num, table.t th.num { text-align: right; font-variant-numeric: tabular-nums; }
-.mono { font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 13px; white-space: pre-line; }
+.mono { font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 14px; white-space: pre-line; }
 .nowrap { white-space: nowrap; }
-.sub { font-size: 12px; color: var(--muted); }
+.sub { font-size: 14px; color: var(--muted); }
 .ellip { display: inline-block; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 /* 個案清單：欄寬用 <col> 給建議寬度（auto 版面下是最小值，不是上限，長內容仍會自動撐開、不會被截斷），文字置中對齊。 */
 table.t.roster th, table.t.roster td { text-align: center; vertical-align: middle; }
 
 /* chips & badges */
-.chip { display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--cond-bg); color: var(--cond); white-space: nowrap; margin: 0 4px 4px 0; }
-.tag { display: inline-block; font-size: 13px; padding: 2px 10px; border-radius: 6px; background: var(--chip); color: var(--ink2); margin: 0 6px 6px 0; }
-.st { display: inline-block; font-size: 13px; padding: 3px 10px; border-radius: 999px; font-weight: 500; white-space: nowrap; }
+.chip { display: inline-block; font-size: 14px; padding: 2px 8px; border-radius: 999px; background: var(--cond-bg); color: var(--cond); white-space: nowrap; margin: 0 4px 4px 0; }
+.tag { display: inline-block; font-size: 14px; padding: 2px 10px; border-radius: 6px; background: var(--chip); color: var(--ink2); margin: 0 6px 6px 0; }
+.st { display: inline-block; font-size: 14px; padding: 3px 10px; border-radius: 999px; font-weight: 500; white-space: nowrap; }
 .st.s-問案中 { background: var(--warn-bg); color: var(--warn); }
 .st.s-成案, .st.r-接受 { background: var(--ok-bg); color: var(--ok); }
 .st.s-未成案, .st.r-待回覆 { background: #ECEDEB; color: #4A524F; }
@@ -112,18 +112,18 @@ table.t.roster th, table.t.roster td { text-align: center; vertical-align: middl
 .st.j-V { background: var(--bad-bg); color: var(--bad); }
 .st.j-X { background: #ECEDEB; color: #4A524F; }
 .st.j-pending { background: transparent; border: 1px dashed #B5BBB4; color: #4A524F; font-weight: 400; }
-.mk { display: inline-block; font-size: 12px; padding: 1px 7px; border-radius: 6px; white-space: nowrap; margin: 0 0 4px; }
+.mk { display: inline-block; font-size: 14px; padding: 1px 7px; border-radius: 6px; white-space: nowrap; margin: 0 0 4px; }
 .mk.ok { background: var(--ok-bg); color: var(--ok); } .mk.bad { background: var(--bad-bg); color: var(--bad); }
 .mk.gray { background: #ECEDEB; color: #4A524F; } .mk.wait { border: 1px dashed #B5BBB4; color: #4A524F; }
 
 /* detail */
 dl.data { margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 18px; }
-dl.data dt { font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+dl.data dt { font-size: 14px; color: var(--muted); margin-bottom: 2px; }
 dl.data dd { margin: 0; font-size: 15px; word-break: break-word; }
 dl.data .wide { grid-column: 1 / -1; }
 .match { display: flex; gap: 14px; padding: 14px 0; border-top: 1px solid var(--line2); }
 .match:first-of-type { border-top: 0; }
-.match .date { width: 72px; flex: none; font-size: 13px; color: var(--muted); }
+.match .date { width: 72px; flex: none; font-size: 14px; color: var(--muted); }
 .match .body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .match .top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
 .match .acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
@@ -139,7 +139,7 @@ details.log ul { margin: 12px 0 0; padding-left: 20px; display: flex; flex-direc
 /* report */
 .bar-cell { display: flex; align-items: center; gap: 8px; }
 .bar-cell .b { height: 8px; border-radius: 4px; background: var(--accent); opacity: .75; }
-.legend { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 13px; color: var(--ink2); margin-bottom: 12px; }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 14px; color: var(--ink2); margin-bottom: 12px; }
 
 /* tabs */
 .tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
@@ -150,7 +150,7 @@ details.log ul { margin: 12px 0 0; padding-left: 20px; display: flex; flex-direc
 .admin-tabs.tabs { align-items: center; }
 .admin-tab-group { display: inline-flex; align-items: center; gap: 4px; padding-right: 14px; margin-right: 10px; border-right: 1px solid var(--line2); }
 .admin-tab-group:last-child { border-right: 0; margin-right: 0; padding-right: 0; }
-.admin-tab-group-label { font-size: 12px; color: var(--faint); margin-right: 4px; white-space: nowrap; }
+.admin-tab-group-label { font-size: 14px; color: var(--faint); margin-right: 4px; white-space: nowrap; }
 
 /* 頂部導覽列「管理」下拉選單：滑鼠移過去／觸碰展開，點項目直接跳到該子頁面。 */
 /* #nav 是 display:flex，預設 align-items:stretch 會把這個 span 容器撐高到跟
@@ -165,7 +165,7 @@ details.log ul { margin: 12px 0 0; padding-left: 20px; display: flex; flex-direc
 .nav-dropdown:hover .nav-dropdown-menu, .nav-dropdown:focus-within .nav-dropdown-menu { display: block; }
 .nav-dropdown-group { padding: 6px 0; }
 .nav-dropdown-group + .nav-dropdown-group { border-top: 1px solid var(--line2); margin-top: 4px; }
-.nav-dropdown-group-label { font-size: 12px; color: var(--faint); padding: 2px 10px; }
+.nav-dropdown-group-label { font-size: 14px; color: var(--faint); padding: 2px 10px; }
 .nav-dropdown-menu a { display: block; padding: 8px 10px; border-radius: 6px; color: var(--ink2); text-decoration: none; font-size: 14px; }
 .nav-dropdown-menu a:hover { background: var(--accent-l); color: var(--accent-d); }
 
