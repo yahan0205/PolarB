@@ -1905,26 +1905,24 @@ function drawVisitStats(box, audit) {
   box.innerHTML = `
   <div class="tbox" style="margin-bottom:16px"><table class="t"><thead><tr><th>主責督導</th><th class="num">列管個案數</th><th class="num">電訪缺漏筆數</th><th class="num">家訪缺漏筆數</th><th class="num">家訪逾期筆數</th><th class="num">個案清單未列名</th></tr></thead>
     <tbody>${owners.map((o) => { const a = agg.get(o); return `<tr><td>${esc(o)}</td><td class="num">${a.cases}</td><td class="num">${a.phoneMissing}</td><td class="num">${a.homeMissing}</td><td class="num">${a.homeOverdue}</td><td class="num">${a.unlisted}</td></tr>`; }).join('') || '<tr><td colspan="6" class="empty">無資料</td></tr>'}</tbody></table></div>
-  <div style="display:inline-block;max-width:100%">
-    <div class="card filters" style="margin-bottom:0;border-bottom-left-radius:0;border-bottom-right-radius:0;justify-content:space-between">
-      <span class="small muted">各督導每月缺漏情形（家訪缺漏／逾期、電訪缺漏分開呈現），方便每月初核對上個月狀況；點數字可以看名單</span>
-      <label class="inline-check">月份 <select id="vsMonth">${opt('全部', '全部', visitStatsState.month)}${allMonthsFull.map((m) => opt(m, fmtMonth(m), visitStatsState.month)).join('')}</select></label>
-    </div>
-    <div class="tbox" style="width:auto;border-top:none;border-top-left-radius:0;border-top-right-radius:0"><table class="t" style="width:auto"><thead>
-    <tr><th rowspan="2" style="vertical-align:bottom">督導</th>${allMonths.map((m) => `<th colspan="2" class="num" style="text-align:center">${fmtMonth(m)}</th>`).join('')}</tr>
-    <tr>${allMonths.map(() => '<th class="num" style="text-align:center;width:90px">家訪</th><th class="num" style="text-align:center;width:90px">電訪</th>').join('')}</tr>
+  <div class="card filters" style="margin-bottom:0;border-bottom-left-radius:0;border-bottom-right-radius:0;justify-content:space-between">
+    <span class="small muted">各督導每月缺漏情形（家訪缺漏／逾期、電訪缺漏分開呈現），方便每月初核對上個月狀況；點數字可以看名單</span>
+    <label class="inline-check">月份 <select id="vsMonth">${opt('全部', '全部', visitStatsState.month)}${allMonthsFull.map((m) => opt(m, fmtMonth(m), visitStatsState.month)).join('')}</select></label>
+  </div>
+  <div class="tbox" style="border-top:none;border-top-left-radius:0;border-top-right-radius:0"><table class="t"><thead>
+    <tr><th rowspan="2" style="vertical-align:bottom;font-size:14px">督導</th>${allMonths.map((m) => `<th colspan="2" class="num" style="text-align:center;font-size:14px">${fmtMonth(m)}</th>`).join('')}</tr>
+    <tr>${allMonths.map(() => '<th class="num" style="text-align:center;font-size:14px">家訪</th><th class="num" style="text-align:center;font-size:14px">電訪</th>').join('')}</tr>
   </thead>
     <tbody>${owners.map((o) => {
       const a = agg.get(o);
-      return `<tr><td class="nowrap">${esc(o)}</td>${allMonths.map((m) => {
+      return `<tr><td class="nowrap" style="font-size:15px">${esc(o)}</td>${allMonths.map((m) => {
         const cell = a.byMonth.get(m);
         const home = cell?.home || 0, phone = cell?.phone || 0;
-        const homeCell = home ? `<button type="button" class="link" data-vsowner="${esc(o)}" data-vsmonth="${m}" data-vskind="home" style="color:var(--bad);font-weight:600">${home}</button>` : '0';
-        const phoneCell = phone ? `<button type="button" class="link" data-vsowner="${esc(o)}" data-vsmonth="${m}" data-vskind="phone" style="color:var(--bad);font-weight:600">${phone}</button>` : '0';
-        return `<td class="num" style="text-align:center;width:90px">${homeCell}</td><td class="num" style="text-align:center;width:90px">${phoneCell}</td>`;
+        const homeCell = home ? `<button type="button" class="link" data-vsowner="${esc(o)}" data-vsmonth="${m}" data-vskind="home" style="color:var(--bad);font-weight:700;font-size:15px">${home}</button>` : '0';
+        const phoneCell = phone ? `<button type="button" class="link" data-vsowner="${esc(o)}" data-vsmonth="${m}" data-vskind="phone" style="color:var(--bad);font-weight:700;font-size:15px">${phone}</button>` : '0';
+        return `<td class="num" style="text-align:center;font-size:15px;padding:14px 16px">${homeCell}</td><td class="num" style="text-align:center;font-size:15px;padding:14px 16px">${phoneCell}</td>`;
       }).join('')}</tr>`;
-    }).join('') || `<tr><td colspan="${allMonths.length * 2 + 1}" class="empty">無資料</td></tr>`}</tbody></table></div>
-  </div>`;
+    }).join('') || `<tr><td colspan="${allMonths.length * 2 + 1}" class="empty">無資料</td></tr>`}</tbody></table></div>`;
   $('#vsMonth').onchange = (e) => { visitStatsState.month = e.target.value; drawVisitStats(box, audit); };
   $$('[data-vsowner]').forEach((btn) => (btn.onclick = async () => {
     const { vsowner, vsmonth, vskind } = btn.dataset;
