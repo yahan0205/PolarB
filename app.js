@@ -288,17 +288,18 @@ async function refreshJudgeCount() {
   drawNav();
 }
 
-// 待辦事項導覽列紅字提醒：比照拒案判定的作法，統計「被交辦給自己、還沒處理完」
-// 的件數（不含每月範本本身，只算實際要做的事項），讓人一眼看出還有多少事沒做。
+// 待辦事項導覽列紅字提醒：比照拒案判定的作法，統計「被交辦給自己、自己還沒
+// 標記完成」的件數（不含每月範本本身，只算實際要做的事項；每人獨立計算，
+// 不受其他被指派人的完成狀態影響），讓人一眼看出還有多少事沒做。
 let pendingMyTodos = 0;
 async function refreshMyTodoCount() {
   if (!me) return;
   try {
-    const mine = await db.all('todo_assignees', { select: 'todo_id', staff_id: `eq.${me.id}`, order: 'todo_id' });
+    const mine = await db.all('todo_assignees', { select: 'todo_id', staff_id: `eq.${me.id}`, completed_at: 'is.null', order: 'todo_id' });
     const ids = mine.map((a) => a.todo_id);
     if (!ids.length) { pendingMyTodos = 0; }
     else {
-      const rows = await db.all('todos', { select: 'id', id: `in.(${ids.join(',')})`, status: 'eq.待處理', is_monthly: 'eq.false' });
+      const rows = await db.all('todos', { select: 'id', id: `in.(${ids.join(',')})`, is_monthly: 'eq.false' });
       pendingMyTodos = rows.length;
     }
   } catch { pendingMyTodos = 0; }
@@ -3081,8 +3082,17 @@ async function viewTodos() {
     ]);
   } catch (e) { box.innerHTML = `<div class="card"><p class="err-text">${esc(e.message)}</p></div>`; return; }
   const assigneesByTodo = {};
-  assignees.forEach((a) => { (assigneesByTodo[a.todo_id] ||= []).push(a.staff_id); });
+  const assigneeDoneByTodo = {}; // { todo_id: { staff_id: completed_at|null } }：每人獨立的完成狀態。
+  assignees.forEach((a) => {
+    (assigneesByTodo[a.todo_id] ||= []).push(a.staff_id);
+    (assigneeDoneByTodo[a.todo_id] ||= {})[a.staff_id] = a.completed_at;
+  });
   const namesOf = (id) => (assigneesByTodo[id] || []).map((sid) => L.staffById[sid]?.name).filter(Boolean).join('、') || '—';
+  // 指派對象清單附上每人的完成狀態（✓），不是只看整筆任務的彙總狀態，
+  // 這樣才看得出「誰做完了、誰還沒」。
+  const namesWithStatusOf = (id) => (assigneesByTodo[id] || [])
+    .map((sid) => `${esc(L.staffById[sid]?.name || '')}${assigneeDoneByTodo[id]?.[sid] ? ' <span style="color:var(--ok)">✓</span>' : ''}`)
+    .join('、') || '—';
 
   // 完成通知：我是建立者、對方已經標記完成但我還沒讀過的，列出來提醒（站內通知，
   // 沒有 email/簡訊管道，讀過之後按「知道了」清掉，對應 completed_ack_at）。
@@ -3105,15 +3115,28 @@ async function viewTodos() {
 
   const renderRow = (t) => {
     const overdue = t.status === '待處理' && t.due_date && t.due_date < todayISO();
+    const total = (assigneesByTodo[t.id] || []).length;
+    const doneCount = (assigneesByTodo[t.id] || []).filter((sid) => assigneeDoneByTodo[t.id]?.[sid]).length;
+    // 整筆的「已完成」徽章＝所有指派對象都完成了；還沒全部完成但已經有人完成，
+    // 用小字顯示進度（x/y），讓人看得出「做了一部分」跟「完全沒人做」的差別。
+    const badge = t.status === '已完成'
+      ? ' <span class="small" style="color:var(--ok)">✓ 已完成</span>'
+      : (doneCount > 0 ? ` <span class="small muted">（已完成 ${doneCount}/${total}）</span>` : '');
+    // 完成/取消完成按鈕只操作「檢視對象」自己的完成狀態：一般人只能是自己
+    // （viewerId === me.id），主任/管理者用上方「檢視」切換時可以代那位督導標記。
+    const canToggle = isAssignedToViewer(t) && (viewerId === me.id || isDirector());
+    const viewerDone = Boolean(assigneeDoneByTodo[t.id]?.[viewerId]);
     return `<div class="card" style="margin-bottom:8px;padding:14px">
       <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;flex-wrap:wrap">
         <div>
-          <div>${t.is_urgent ? '<span style="color:var(--bad);font-weight:700">急</span> ' : ''}<strong>${esc(t.title)}</strong>${t.status === '已完成' ? ' <span class="small" style="color:var(--ok)">✓ 已完成</span>' : ''}</div>
-          <div class="small muted" style="margin-top:2px">指派給：${esc(namesOf(t.id))}　建立：${esc(L.staffById[t.created_by_staff_id]?.name || '')}${t.due_date ? `　截止：${fmtDate(t.due_date)}${overdue ? ' <span style="color:var(--bad)">（已逾期）</span>' : ''}` : ''}</div>
+          <div>${t.is_urgent ? '<span style="color:var(--bad);font-weight:700">急</span> ' : ''}<strong>${esc(t.title)}</strong>${badge}</div>
+          <div class="small muted" style="margin-top:2px">指派給：${namesWithStatusOf(t.id)}　建立：${esc(L.staffById[t.created_by_staff_id]?.name || '')}${t.due_date ? `　截止：${fmtDate(t.due_date)}${overdue ? ' <span style="color:var(--bad)">（已逾期）</span>' : ''}` : ''}</div>
           ${t.content ? `<div class="small" style="margin-top:6px;white-space:pre-wrap">${esc(t.content)}</div>` : ''}
         </div>
         <div style="display:flex;gap:6px;flex-shrink:0">
-          ${t.status === '待處理' ? `<button type="button" class="btn small" data-tcomplete="${t.id}">完成</button>` : `<button type="button" class="btn small" data-treopen="${t.id}">取消完成</button>`}
+          ${canToggle ? (viewerDone
+            ? `<button type="button" class="btn small" data-treopen="${t.id}" data-target="${viewerId}">取消完成</button>`
+            : `<button type="button" class="btn small" data-tcomplete="${t.id}" data-target="${viewerId}">完成</button>`) : ''}
           ${(isDirector() || t.created_by_staff_id === me.id) ? `<button type="button" class="btn small" data-tedit="${t.id}">編輯</button><button type="button" class="btn small" style="color:var(--bad)" data-tdel="${t.id}">刪除</button>` : ''}
         </div>
       </div>
@@ -3130,11 +3153,15 @@ async function viewTodos() {
     const quadrant = (assignedBucket, monthly) => actionable.filter((t) =>
       Boolean(t.source_template_id) === monthly && canVisit(t) && relevantToViewer(t)
       && (assignedBucket ? isAssignedToViewer(t) : (t.created_by_staff_id === viewerId && !isAssignedToViewer(t))));
+    // 「被指派」象限（assignedBucket=true）：待處理／已完成是看檢視對象自己的
+    // 完成狀態（每人獨立，不受其他被指派人影響）。「指派出去」象限：檢視對象
+    // 沒有被指派在裡面，看不到「自己有沒有做」，只能看整筆任務的彙總狀態
+    // （t.status，所有指派對象都完成才算完成），當成進度追蹤用。
     const quads = [
-      ['monthly-assigned', `每月交辦（${viewingOther ? `${esc(viewerName)}被指派` : '被指派'}）`, quadrant(true, true)],
-      ['monthly-out', `每月交辦（${viewingOther ? `${esc(viewerName)}指派出去` : '自己指派出去'}）`, quadrant(false, true)],
-      ['adhoc-assigned', `臨時待辦（${viewingOther ? `${esc(viewerName)}被指派` : '被指派'}）`, quadrant(true, false)],
-      ['adhoc-out', `臨時待辦（${viewingOther ? `${esc(viewerName)}指派出去` : '自己指派出去'}）`, quadrant(false, false)],
+      ['monthly-assigned', `每月交辦（${viewingOther ? `${esc(viewerName)}被指派` : '被指派'}）`, quadrant(true, true), true],
+      ['monthly-out', `每月交辦（${viewingOther ? `${esc(viewerName)}指派出去` : '自己指派出去'}）`, quadrant(false, true), false],
+      ['adhoc-assigned', `臨時待辦（${viewingOther ? `${esc(viewerName)}被指派` : '被指派'}）`, quadrant(true, false), true],
+      ['adhoc-out', `臨時待辦（${viewingOther ? `${esc(viewerName)}指派出去` : '自己指派出去'}）`, quadrant(false, false), false],
     ];
 
     box.innerHTML = `
@@ -3143,12 +3170,15 @@ async function viewTodos() {
       ${unacked.map((t) => `<div class="small" style="margin-bottom:6px">${esc(L.staffById[t.completed_by_staff_id]?.name || '（不明人員）')} 已完成你指派的「${esc(t.title)}」（${fmtTime(t.completed_at)}） <button type="button" class="link" data-tack="${t.id}">知道了</button></div>`).join('')}
     </div>` : ''}
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
-      ${quads.map(([key, label, rows]) => {
+      ${quads.map(([key, label, rows, assignedQuadrant]) => {
         // 待處理跟已完成分開列，待處理永遠排前面，一眼就看得出還有什麼沒做完。
         // 已完成預設只顯示最近 5 筆（依完成時間新到舊排序），避免做完的事情越
         // 堆越多，把真正要看的待處理清單擠到畫面下面，有需要再展開看全部。
-        const pending = rows.filter((t) => t.status === '待處理');
-        const done = rows.filter((t) => t.status === '已完成').sort((a, b) => (b.completed_at || '').localeCompare(a.completed_at || ''));
+        const viewerDoneAt = (t) => assigneeDoneByTodo[t.id]?.[viewerId] || null;
+        const isDone = assignedQuadrant ? (t) => Boolean(viewerDoneAt(t)) : (t) => t.status === '已完成';
+        const doneAt = assignedQuadrant ? viewerDoneAt : (t) => t.completed_at;
+        const pending = rows.filter((t) => !isDone(t));
+        const done = rows.filter((t) => isDone(t)).sort((a, b) => (doneAt(b) || '').localeCompare(doneAt(a) || ''));
         const expanded = Boolean(todoState.expandedDone[key]);
         const doneShown = expanded ? done : done.slice(0, DONE_COLLAPSED_COUNT);
         return `<div class="card">
@@ -3187,11 +3217,11 @@ async function viewTodos() {
       catch (e) { toast(e.message, true); }
     }));
     $$('[data-tcomplete]').forEach((b) => (b.onclick = async () => {
-      try { await todoRpc('complete_todo', { p_todo_id: Number(b.dataset.tcomplete) }); toast('已標記完成'); refreshMyTodoCount(); viewTodos(); }
+      try { await todoRpc('complete_todo_assignee', { p_todo_id: Number(b.dataset.tcomplete), p_staff_id: Number(b.dataset.target) }); toast('已標記完成'); refreshMyTodoCount(); viewTodos(); }
       catch (e) { toast(e.message, true); }
     }));
     $$('[data-treopen]').forEach((b) => (b.onclick = async () => {
-      try { await todoRpc('reopen_todo', { p_todo_id: Number(b.dataset.treopen) }); toast('已重新開啟'); refreshMyTodoCount(); viewTodos(); }
+      try { await todoRpc('reopen_todo_assignee', { p_todo_id: Number(b.dataset.treopen), p_staff_id: Number(b.dataset.target) }); toast('已重新開啟'); refreshMyTodoCount(); viewTodos(); }
       catch (e) { toast(e.message, true); }
     }));
     $$('[data-tpltoggle]').forEach((b) => (b.onclick = async () => {
@@ -3293,6 +3323,10 @@ function openTodoEditor(t, currentAssigneeIds, afterDone) {
           id = saved.id;
         }
         await db.insertMany('todo_assignees', assigneeIds.map((staff_id) => ({ todo_id: id, staff_id })));
+        // 指派名單換過（編輯時整批刪除重建），每人的完成狀態一定是乾淨的，
+        // 整筆的彙總狀態要重新算一次，不然編輯前如果剛好全部完成過，會卡在
+        // 「已完成」但實際上沒有任何一個新指派對象真正點過完成。
+        if (isEdit) { try { await todoRpc('sync_todo_status', { p_todo_id: id }); } catch { /* 不擋儲存 */ } }
         toast(isEdit ? '已儲存' : '已建立待辦事項');
         refreshMyTodoCount();
         close(); afterDone?.();
