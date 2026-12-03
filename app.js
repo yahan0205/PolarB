@@ -895,7 +895,12 @@ async function viewForm(id, presetStatus) {
     const btn = $('button[type=submit]', f); btn.disabled = true;
     try {
       const activeRotation = rotationByRegion[body.region]?.enabled && body.status!=='未成案';
-      const manuallyChanged = Boolean(id && hadRotation && body.lead_staff_id !== originalLeadId);
+      // 輪接啟用「前」就存在、且從未進出過未成案狀態的舊問案不會有 hadRotation，
+      // 但只要現在這區輪接是啟用的（且不是未成案），DB 的 rotation_guard_inquiry()
+      // 觸發器一樣會擋下主責督導異動、要求填寫原因——所以判斷條件要跟觸發器一致，
+      // 不能只看這張問案過去有沒有輪接紀錄，否則會變成「要原因但走不到填寫原因的流程」。
+      const rotationEngaged = Boolean(id && (hadRotation || activeRotation));
+      const manuallyChanged = Boolean(rotationEngaged && body.lead_staff_id !== originalLeadId);
       if ((manuallyChanged || (!id && activeRotation && body.lead_staff_id && Number(body.lead_staff_id) !== Number(rotationByRegion[body.region]?.next?.staff_id))) && !isAdmin()) throw new Error('僅管理者可以人工改派主責督導');
       const overrideOnCreate = !id && activeRotation && body.lead_staff_id && Number(body.lead_staff_id) !== Number(rotationByRegion[body.region]?.next?.staff_id);
       let reason=null;
@@ -905,8 +910,8 @@ async function viewForm(id, presetStatus) {
       }
       if (manuallyChanged && !body.lead_staff_id) throw new Error('主責督導不得清空，請選擇新主責督導並填寫原因');
       let saved;
-      if (id && hadRotation) {
-        // 不分輪接目前是否啟用，已有輪接歷程的問案一律走原子 RPC。
+      if (id && rotationEngaged) {
+        // 已有輪接歷程、或這區輪接目前啟用中（含舊問案現在才第一次加入）一律走原子 RPC。
         saved=await rotationSave(id,body,manuallyChanged ? Number(body.lead_staff_id) : null,reason);
       } else if (!id && activeRotation) {
         // 只傳使用者主動選擇的改派；實際輪接預覽可能因他人搶先儲存而變動。
