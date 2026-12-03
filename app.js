@@ -229,9 +229,9 @@ const isAdmin = () => me && me.role === 'admin';
 // 行政：只開放編輯個案清單的「結案箱年度」，其他主任／管理者專屬功能一律看不到、也不能動。
 const isArchiveClerk = () => me && me.role === 'clerk';
 const canEditArchiveBox = () => isDirector() || isArchiveClerk();
-// 轉未成案：限這個案子的主責督導本人、或主任/管理者——跟 DB 端 case_roster_revert_to_noncase()
-// 的權限判斷必須一致，這裡只是先擋 UI，真正的授權仍以資料庫函式內的檢查為準。
-const canRevertCase = (c) => isDirector() || (me && me.role === 'supervisor' && me.name === c.lead_supervisor);
+// 轉未成案：限主任/管理者——跟 DB 端 case_roster_revert_to_noncase() 的權限判斷必須
+// 一致，這裡只是先擋 UI，真正的授權仍以資料庫函式內的檢查為準。
+const canRevertCase = () => isDirector();
 
 async function loadMe() {
   const rows = await db.get('staff', { user_id: `eq.${session.user.id}`, active: 'eq.true', select: '*' });
@@ -2542,7 +2542,7 @@ function openCaseDetailModal(c, r, notesMap) {
     ${warningHtml}
     ${monthsHtml}
     <div class="acts">
-      ${c.status !== '結案' && canRevertCase(c) ? '<button type="button" class="btn" data-revert style="margin-right:auto;color:var(--bad)">轉未成案</button>' : ''}
+      ${c.status !== '結案' && canRevertCase() ? '<button type="button" class="btn" data-revert style="margin-right:auto;color:var(--bad)">轉未成案</button>' : ''}
       <button type="button" class="btn" data-no>關閉</button>
     </div>`,
   (m, close) => {
