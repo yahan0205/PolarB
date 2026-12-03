@@ -229,6 +229,9 @@ const isAdmin = () => me && me.role === 'admin';
 // 行政：只開放編輯個案清單的「結案箱年度」，其他主任／管理者專屬功能一律看不到、也不能動。
 const isArchiveClerk = () => me && me.role === 'clerk';
 const canEditArchiveBox = () => isDirector() || isArchiveClerk();
+// 轉未成案：限這個案子的主責督導本人、或主任/管理者——跟 DB 端 case_roster_revert_to_noncase()
+// 的權限判斷必須一致，這裡只是先擋 UI，真正的授權仍以資料庫函式內的檢查為準。
+const canRevertCase = (c) => isDirector() || (me && me.role === 'supervisor' && me.name === c.lead_supervisor);
 
 async function loadMe() {
   const rows = await db.get('staff', { user_id: `eq.${session.user.id}`, active: 'eq.true', select: '*' });
@@ -2538,7 +2541,10 @@ function openCaseDetailModal(c, r, notesMap) {
       ${canEditArchiveBox() ? '<button type="button" class="link" data-fbox2 style="margin-left:8px">編輯</button>' : ''}</div>
     ${warningHtml}
     ${monthsHtml}
-    <div class="acts"><button type="button" class="btn" data-no>關閉</button></div>`,
+    <div class="acts">
+      ${c.status !== '結案' && canRevertCase(c) ? '<button type="button" class="btn" data-revert style="margin-right:auto;color:var(--bad)">轉未成案</button>' : ''}
+      <button type="button" class="btn" data-no>關閉</button>
+    </div>`,
   (m, close) => {
     $('[data-no]', m).onclick = close;
     const tb = $('[data-ftoggle2]', m);
@@ -2551,6 +2557,37 @@ function openCaseDetailModal(c, r, notesMap) {
     if (rb) rb.onclick = () => openFileReviewEditor(c, () => { viewCases(); openCaseDetailModal(c, r, notesMap); });
     const xb = $('[data-fbox2]', m);
     if (xb) xb.onclick = () => openArchiveBoxEditor(c, () => { viewCases(); openCaseDetailModal(c, r, notesMap); });
+    const vb = $('[data-revert]', m);
+    if (vb) vb.onclick = () => openRevertToNoncaseModal(c, () => viewCases());
+  });
+}
+
+// 轉未成案：案子其實根本沒有實際簽約服務（例如成案後隨即住院轉機構，仁寶資料
+// 已整筆刪除），把這筆個案清單資料移除、不再追蹤家電訪，並把對應的問案（用仁寶
+// 案號比對）改回未成案、記錄原因。實際的移除／回寫都在 case_roster_revert_to_noncase()
+// 這支資料庫函式裡原子完成，這裡只負責收原因。
+function openRevertToNoncaseModal(c, afterSave) {
+  modal(`<h2>轉未成案</h2>
+    <p class="small muted" style="margin:4px 0 10px">${esc(c.name)}（案號 ${esc(c.case_no)}）將從個案清單移除，不再列入家電訪稽核；如果找得到對應的問案紀錄，也會一併改回「未成案」。</p>
+    <label class="f">未成案原因 <span class="req">*</span><select id="revReason">${opt('', '請選擇', '')}${activeOr(L.nc, null).map((x) => opt(x.id, x.name, '')).join('')}</select></label>
+    <label class="f" style="margin-top:8px">未成案說明<textarea id="revNote" placeholder="（選填）"></textarea></label>
+    <p class="err-text" id="revErr" hidden></p>
+    <div class="acts"><button type="button" class="btn" data-no>取消</button><button type="button" class="btn primary" data-yes>確認轉未成案</button></div>`,
+  (m, close) => {
+    $('[data-no]', m).onclick = close;
+    $('[data-yes]', m).onclick = async () => {
+      const reasonId = $('#revReason', m).value ? Number($('#revReason', m).value) : null;
+      const note = $('#revNote', m).value.trim() || null;
+      const er = $('#revErr', m);
+      if (!reasonId) { er.textContent = '請選擇未成案原因'; er.hidden = false; return; }
+      const btn = $('[data-yes]', m); btn.disabled = true;
+      try {
+        await rest('POST', 'rpc/case_roster_revert_to_noncase', { body: { p_case_roster_id: c.id, p_nc_reason_id: reasonId, p_nc_note: note } });
+        toast('已轉未成案，個案已從清單移除');
+        close();
+        if (afterSave) afterSave(); else viewCases();
+      } catch (e) { er.textContent = e.message; er.hidden = false; btn.disabled = false; }
+    };
   });
 }
 
