@@ -355,7 +355,6 @@ function drawNav() {
     ['inquiries', '#/', '問案', /^#\/($|i\/|new)/],
     ['cases', '#/cases', '個案清單', /^#\/cases/],
     ['report', '#/report', '派案紀錄', /^#\/report/],
-    ['stats', '#/stats', '統計', /^#\/stats/],
     ['visitaudit', '#/visitaudit', '家電訪稽核', /^#\/visitaudit/],
     ['todos', '#/todos', `待辦事項${pendingMyTodos ? `<span class="badge-n">${pendingMyTodos}</span>` : ''}`, /^#\/todos/],
     ['cgaudit', '#/cgaudit', '居服員稽核', /^#\/cgaudit/],
@@ -363,6 +362,7 @@ function drawNav() {
     ['judge', '#/judge', `拒案判定${pendingJudge ? `<span class="badge-n">${pendingJudge}</span>` : ''}`, /^#\/judge/],
     ['synclog', '#/synclog', '同步紀錄', /^#\/synclog/],
     ['admin', '#/admin', '管理', /^#\/admin/],
+    ['stats', '#/stats', '統計', /^#\/stats/],
     ['reports', '#/reports', '報表中心', /^#\/reports/],
   ];
   const items = allItems.filter(([key]) => canSeePage(key));
