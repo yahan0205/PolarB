@@ -204,6 +204,46 @@ async function callStaffAccount(action, staffId, extra) {
   return data;
 }
 
+/* ================= 附件上傳（Supabase Storage） ================= */
+// 直接打 Storage 的 REST API，不用額外套件，跟 rest() 同一套風格。目前只有
+// 居服員稽核的附件在用；路徑規則、權限檢查見 sql/32_caregiver_audit_attachments.sql。
+const randFileId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+const fmtBytes = (n) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+const encodeStoragePath = (path) => path.split('/').map(encodeURIComponent).join('/');
+function storageErrMsg(text, fallback) {
+  try { const d = JSON.parse(text); return d.message || d.error || fallback; } catch { return fallback; }
+}
+async function storageUpload(bucket, path, file) {
+  const tok = await accessToken();
+  const res = await fetch(`${BASE}/storage/v1/object/${bucket}/${encodeStoragePath(path)}`, {
+    method: 'POST',
+    headers: { apikey: KEY, Authorization: `Bearer ${tok}`, 'Content-Type': file.type || 'application/octet-stream' },
+    body: file,
+  });
+  if (!res.ok) throw new Error(storageErrMsg(await res.text(), `上傳失敗（${res.status}）`));
+}
+async function storageSignedUrl(bucket, path, expiresIn = 60) {
+  const tok = await accessToken();
+  const res = await fetch(`${BASE}/storage/v1/object/sign/${bucket}/${encodeStoragePath(path)}`, {
+    method: 'POST',
+    headers: { apikey: KEY, Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expiresIn }),
+  });
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : {};
+  if (!res.ok) throw new Error(data.message || '取得下載連結失敗');
+  return `${BASE}${data.signedURL}`;
+}
+async function storageRemove(bucket, paths) {
+  const tok = await accessToken();
+  const res = await fetch(`${BASE}/storage/v1/object/${bucket}`, {
+    method: 'DELETE',
+    headers: { apikey: KEY, Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prefixes: paths }),
+  });
+  if (!res.ok) throw new Error(storageErrMsg(await res.text(), '刪除附件失敗'));
+}
+
 // 建立／重設密碼都需要輸入密碼，共用這個小 modal。
 function promptPassword(title, onSubmit) {
   modal(`<h2>${esc(title)}</h2>
@@ -3345,6 +3385,16 @@ const canEditCgAudit = (cg) => isDirector() || (me.region && cg.region === me.re
 
 async function viewCaregiverAuditList() {
   if (cgAuditState.region === null) cgAuditState.region = me.region || '全部';
+  // 每人優良/改善事項筆數：只抓兩個欄位做前端彙總，不用另外建彙總表/RPC，
+  // 筆數規模（全體居服員的稽核紀錄）不大，一次抓完比較單純。只在進頁面時
+  // 抓一次，篩選/排序只是重畫畫面，不用重抓。
+  const auditCounts = {};
+  try {
+    (await db.all('caregiver_audits', { select: 'caregiver_id,category' })).forEach((r) => {
+      const c = (auditCounts[r.caregiver_id] ||= { good: 0, bad: 0 });
+      if (r.category === '優良事項') c.good++; else c.bad++;
+    });
+  } catch { /* 抓不到就不顯示數字，不擋列表 */ }
   const draw = () => {
     const q = cgAuditState.q.trim().toLowerCase();
     const dir = cgAuditState.codeSort === 'asc' ? 1 : -1;
@@ -3367,14 +3417,18 @@ async function viewCaregiverAuditList() {
       <input type="search" class="grow" id="cgaQ" placeholder="搜尋居服員姓名、編號" value="${esc(cgAuditState.q)}" aria-label="搜尋">
     </div>
     <div class="tbox"><table class="t">
-      <thead><tr><th id="th-cgacode" style="cursor:pointer;user-select:none" title="點擊排序">編號 <span class="small muted">${sortIcon}</span></th><th>姓名</th><th>區域</th><th>狀態</th><th></th></tr></thead>
-      <tbody>${rows.map((c) => `<tr class="click" data-id="${c.id}">
+      <thead><tr><th id="th-cgacode" style="cursor:pointer;user-select:none" title="點擊排序">編號 <span class="small muted">${sortIcon}</span></th><th>姓名</th><th>區域</th><th>狀態</th><th>優良/改善事項</th><th></th></tr></thead>
+      <tbody>${rows.map((c) => {
+        const cnt = auditCounts[c.id];
+        return `<tr class="click" data-id="${c.id}">
         <td class="nowrap">${esc(c.code || '')}</td>
         <td>${esc(c.name)}</td>
         <td>${esc(c.region || '')}</td>
         <td>${c.active ? '在職' : '<span class="muted small">離職</span>'}</td>
+        <td class="small">${cnt ? `<span style="color:var(--ok)">優 ${cnt.good}</span>　<span style="color:var(--bad)">改 ${cnt.bad}</span>` : '<span class="muted">—</span>'}</td>
         <td class="small muted">${canEditCgAudit(c) ? '' : '唯讀（非本區）'}</td>
-      </tr>`).join('') || '<tr><td colspan="5" class="empty">沒有符合條件的居服員</td></tr>'}</tbody>
+      </tr>`;
+      }).join('') || '<tr><td colspan="6" class="empty">沒有符合條件的居服員</td></tr>'}</tbody>
     </table></div>`;
     $$('[data-region]').forEach((b) => (b.onclick = () => { cgAuditState.region = b.dataset.region; draw(); }));
     $('#cgaShowInactive').onchange = (e) => { cgAuditState.showInactive = e.target.checked; draw(); };
@@ -3475,6 +3529,13 @@ function openCgAuditEditor(cg, r, afterDone) {
       </div>
       <label class="f spanall">標題 <span class="req">*</span><input type="text" name="title" value="${esc(r.title)}"></label>
       <label class="f spanall">內容說明<textarea name="content" style="min-height:80px">${esc(r.content || '')}</textarea></label>
+      <div class="f spanall">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <span>附件（限圖片或 PDF，單檔上限 5MB）</span>
+          ${isEdit ? '<button type="button" class="btn small" id="cgaFileBtn">＋ 上傳附件</button><input type="file" id="cgaFile" accept="image/jpeg,image/png,image/webp,image/heic,application/pdf" style="display:none">' : ''}
+        </div>
+        <div id="cga-attach-list" class="small" style="margin-top:6px">${isEdit ? '<span class="muted">載入中…</span>' : '<span class="muted">請先建立紀錄，儲存後再回來編輯即可上傳附件。</span>'}</div>
+      </div>
       <p class="err-text" id="cgaerr" hidden></p>
     </div>
     <div class="acts"><button type="button" class="btn" data-no>取消</button><button type="button" class="btn primary" data-yes>${isEdit ? '儲存' : '建立'}</button></div>`,
@@ -3499,7 +3560,59 @@ function openCgAuditEditor(cg, r, afterDone) {
         close(); afterDone?.();
       } catch (e) { er.textContent = e.message; er.hidden = false; btn.disabled = false; }
     };
+    if (isEdit) wireCgAuditAttachments(m, cg, r);
   });
+}
+
+// 附件管理：只在編輯既有紀錄時開放（新增當下還沒有 audit_id 可以掛），跟
+// 稽核紀錄本身用同一套編輯權限（能開這個編輯器，就代表已經通過 canEditCgAudit）。
+function wireCgAuditAttachments(m, cg, r) {
+  const listEl = $('#cga-attach-list', m);
+  let attachments = [];
+  const renderList = () => {
+    listEl.innerHTML = attachments.length ? attachments.map((a) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0">
+      <span>${esc(a.file_name)} <span class="muted">（${fmtBytes(a.file_size)}）</span></span>
+      <span style="display:flex;gap:10px;flex-shrink:0"><button type="button" class="link" data-cgadl="${a.id}">下載</button><button type="button" class="link" style="color:var(--bad)" data-cgadrm="${a.id}">刪除</button></span>
+    </div>`).join('') : '<span class="muted">尚無附件。</span>';
+    $$('[data-cgadl]', listEl).forEach((b) => (b.onclick = async () => {
+      const a = attachments.find((x) => x.id === Number(b.dataset.cgadl));
+      try { window.open(await storageSignedUrl('cg-audit-attachments', a.storage_path), '_blank'); }
+      catch (e) { toast(e.message, true); }
+    }));
+    $$('[data-cgadrm]', listEl).forEach((b) => (b.onclick = async () => {
+      const a = attachments.find((x) => x.id === Number(b.dataset.cgadrm));
+      if (!(await confirmBox(`確定要刪除附件「${a.file_name}」嗎？無法復原。`, '刪除', true))) return;
+      try {
+        await storageRemove('cg-audit-attachments', [a.storage_path]);
+        await db.remove('caregiver_audit_attachments', a.id);
+        attachments = attachments.filter((x) => x.id !== a.id);
+        renderList();
+      } catch (e) { toast(e.message, true); }
+    }));
+  };
+  (async () => {
+    try { attachments = await db.all('caregiver_audit_attachments', { audit_id: `eq.${r.id}`, order: 'created_at.desc' }); }
+    catch (e) { listEl.innerHTML = `<span class="err-text">${esc(e.message)}</span>`; return; }
+    renderList();
+  })();
+  $('#cgaFileBtn', m).onclick = () => $('#cgaFile', m).click();
+  $('#cgaFile', m).onchange = async (e) => {
+    const file = e.target.files[0]; e.target.value = '';
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) { toast('檔案超過 5MB 上限', true); return; }
+    try {
+      const safeName = file.name.replace(/[^\w.\-一-鿿]/g, '_');
+      const path = `${cg.id}/${randFileId()}-${safeName}`;
+      await storageUpload('cg-audit-attachments', path, file);
+      const saved = await db.insert('caregiver_audit_attachments', {
+        audit_id: r.id, caregiver_id: cg.id, storage_path: path,
+        file_name: file.name, file_size: file.size, mime_type: file.type || null, uploaded_by_staff_id: me.id,
+      });
+      attachments = [saved, ...attachments];
+      renderList();
+      toast('已上傳附件');
+    } catch (err) { toast(err.message, true); }
+  };
 }
 
 /* ================= 個督檢核 ================= */
