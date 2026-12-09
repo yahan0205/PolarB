@@ -1371,8 +1371,19 @@ function download(name, lines) {
 }
 
 /* ================= 統計 ================= */
-const statState = { year: new Date().getFullYear() - 1911, region: '全部' };
+const statState = { year: new Date().getFullYear() - 1911, region: '全部', sub: 'overview' };
 async function viewStats() {
+  $('#main').innerHTML = `
+  <div class="head"><h1>統計</h1></div>
+  <div class="seg" role="group" aria-label="統計子頁籤" style="margin-bottom:16px">${[['overview', '總覽'], ['monthly', '每月個案統計']].map(([k, l]) => `<button type="button" data-statsub="${k}" class="${statState.sub === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+  <div id="stats-body"><p class="muted">載入中…</p></div>`;
+  $$('[data-statsub]').forEach((b) => (b.onclick = () => { statState.sub = b.dataset.statsub; viewStats(); }));
+  const box = $('#stats-body');
+  if (statState.sub === 'monthly') await drawMonthlyCaseStats(box);
+  else await drawStatsOverview(box);
+}
+
+async function drawStatsOverview(box) {
   const y = statState.year + 1911;
   const range = { inquiry_date: `gte.${y}-01-01`, and: `(inquiry_date.lte.${y}-12-31)` };
   const [inqs, ms] = await Promise.all([
@@ -1394,8 +1405,7 @@ async function viewStats() {
   const cgs = Object.values(cgMap).sort((a, b) => b.v - a.v || b.rej - a.rej || b.n - a.n);
   const years = []; for (let k = new Date().getFullYear() - 1911; k >= 114; k--) years.push(k);
   const maxNc = Math.max(0, ...ncT.map((x) => x[1])), maxRj = Math.max(0, ...rjList.map((x) => x[1]));
-  $('#main').innerHTML = `
-  <div class="head"><h1>統計</h1></div>
+  box.innerHTML = `
   <div class="filters">
     <div class="seg" role="group" aria-label="區域">${['全部', ...REGIONS].map((r) => `<button type="button" data-region="${r}" class="${statState.region === r ? 'on' : ''}">${r}</button>`).join('')}</div>
     <label class="inline-check">年度 <select id="syear">${years.map((k) => opt(k, `${k} 年`, statState.year)).join('')}</select></label>
@@ -1416,8 +1426,144 @@ async function viewStats() {
         <tbody>${cgs.map((c) => `<tr><td>${esc(c.name)}</td><td class="num">${c.n}</td><td class="num">${c.acc}</td><td class="num">${c.rej}</td><td class="num"><strong>${c.v}</strong></td></tr>`).join('') || '<tr><td colspan="5" class="empty">無資料</td></tr>'}</tbody></table></div>
     </div>
   </div>`;
-  $$('[data-region]').forEach((b) => (b.onclick = () => { statState.region = b.dataset.region; render(); }));
-  $('#syear').onchange = (e) => { statState.year = Number(e.target.value); render(); };
+  $$('[data-region]').forEach((b) => (b.onclick = () => { statState.region = b.dataset.region; viewStats(); }));
+  $('#syear').onchange = (e) => { statState.year = Number(e.target.value); viewStats(); };
+}
+
+/* ---- 每月個案統計：督導行政會議既有的「每月個案量統計」搬進系統。
+   見 sql/33_monthly_case_stats.sql 的完整設計說明。 ---- */
+let monthlyCaseState = null;
+function currentRocYM() {
+  const d = new Date();
+  return { y: d.getFullYear() - 1911, m: d.getMonth() + 1 };
+}
+
+async function drawMonthlyCaseStats(box) {
+  if (!monthlyCaseState) { const now = currentRocYM(); monthlyCaseState = { year: now.y, month: now.m }; }
+  const canEdit = isDirector();
+  const y = monthlyCaseState.year, m = monthlyCaseState.month;
+  let statRows, reports;
+  try {
+    [statRows, reports] = await Promise.all([
+      db.all('monthly_case_stats', { roc_year: `eq.${y}`, roc_month: `eq.${m}` }),
+      db.all('monthly_case_reports', { roc_year: `eq.${y}`, roc_month: `eq.${m}` }),
+    ]);
+  } catch (e) { box.innerHTML = `<div class="card"><p class="err-text">${esc(e.message)}</p></div>`; return; }
+  const report = reports[0] || null;
+  const byStaff = {}; statRows.forEach((r) => { byStaff[r.staff_id] = r; });
+  // 這個月要列出的督導：目前在職的督導，加上這個月已經有資料的人（含離職、或
+  // 非督導角色但實際有帶案的管理者，例如歷史資料裡的邱羿綺/陳冠文）。
+  const knownIds = new Set(L.staff.filter((s) => s.active && s.role === 'supervisor').map((s) => s.id));
+  statRows.forEach((r) => knownIds.add(r.staff_id));
+  const sortIds = (ids) => ids.sort((a, b) => {
+    const sa = L.staffById[a], sb = L.staffById[b];
+    return (sa?.region || '').localeCompare(sb?.region || '') || (sa?.name || '').localeCompare(sb?.name || '');
+  });
+  let idList = sortIds([...knownIds]);
+
+  const years = []; for (let k = currentRocYM().y + 1; k >= 113; k--) years.push(k);
+  const FIELDS = [['in_case_count', '在案量'], ['new_case_count', '新案'], ['paused_count', '暫停'], ['closed_count', '結案']];
+
+  const rowHtml = (id) => {
+    const s = L.staffById[id]; const r = byStaff[id] || {};
+    const cell = (field) => canEdit
+      ? `<input type="number" class="mc-input" data-mcfield="${field}" data-staff="${id}" value="${r[field] ?? ''}" style="width:64px">`
+      : `<span>${r[field] ?? '—'}</span>`;
+    return `<tr data-mcrow="${id}">
+      <td>${esc(s?.name || `#${id}`)}${s?.region ? ` <span class="small muted">（${esc(s.region)}）</span>` : ''}${s?.active ? '' : ' <span class="small muted">（離職）</span>'}</td>
+      ${FIELDS.map(([f]) => `<td class="num">${cell(f)}</td>`).join('')}
+      ${canEdit ? `<td><button type="button" class="link" style="color:var(--bad)" data-mcdel="${id}">移除</button></td>` : ''}
+    </tr>`;
+  };
+
+  box.innerHTML = `
+  <div class="filters" style="margin-bottom:16px">
+    <button type="button" class="btn small" id="mcPrev">‹ 上個月</button>
+    <label class="inline-check">年<select id="mcYear">${years.map((k) => opt(k, `${k}`, y)).join('')}</select></label>
+    <label class="inline-check">月<select id="mcMonth">${Array.from({ length: 12 }, (_, i) => i + 1).map((k) => opt(k, `${k}`, m)).join('')}</select></label>
+    <button type="button" class="btn small" id="mcNext">下個月 ›</button>
+  </div>
+  <div class="card" style="margin-bottom:16px">
+    <h2 style="margin:0 0 10px">服務案量報告</h2>
+    ${canEdit
+      ? `<textarea id="mcReport" style="min-height:50px;width:100%">${esc(report?.report_text || '')}</textarea>`
+      : `<p class="small" style="white-space:pre-wrap">${esc(report?.report_text || '（尚無資料）')}</p>`}
+  </div>
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px">
+      <h2 style="margin:0">督導個案分配</h2>
+      ${canEdit ? `<span style="display:flex;gap:6px;align-items:center" id="mcAddWrap"></span>` : ''}
+    </div>
+    <div class="tbox"><table class="t">
+      <thead><tr><th>督導</th>${FIELDS.map(([, l]) => `<th class="num">${l}</th>`).join('')}${canEdit ? '<th></th>' : ''}</tr></thead>
+      <tbody id="mcBody">${idList.length ? idList.map(rowHtml).join('') : `<tr><td colspan="${canEdit ? 6 : 5}" class="empty">這個月還沒有資料。</td></tr>`}</tbody>
+      <tfoot><tr><td><strong>總計</strong></td>${FIELDS.map(([f]) => `<td class="num" id="mcTot-${f}"></td>`).join('')}${canEdit ? '<td></td>' : ''}</tr></tfoot>
+    </table></div>
+  </div>`;
+
+  const recalcTotals = () => {
+    FIELDS.forEach(([f]) => {
+      const total = canEdit
+        ? $$(`[data-mcfield="${f}"]`).reduce((a, el) => a + (Number(el.value) || 0), 0)
+        : idList.reduce((a, id) => a + (Number(byStaff[id]?.[f]) || 0), 0);
+      $(`#mcTot-${f}`).textContent = total;
+    });
+  };
+  recalcTotals();
+
+  const gotoMonth = (ny, nm) => { monthlyCaseState = { year: ny, month: nm }; drawMonthlyCaseStats(box); };
+  $('#mcYear').onchange = (e) => gotoMonth(Number(e.target.value), m);
+  $('#mcMonth').onchange = (e) => gotoMonth(y, Number(e.target.value));
+  $('#mcPrev').onclick = () => { const total = y * 12 + m - 2; gotoMonth(Math.floor(total / 12), (total % 12) + 1); };
+  $('#mcNext').onclick = () => { const total = y * 12 + m; gotoMonth(Math.floor(total / 12), (total % 12) + 1); };
+  if (!canEdit) return;
+
+  const wireRow = (id) => {
+    $$(`[data-mcrow="${id}"] [data-mcfield]`).forEach((el) => (el.oninput = recalcTotals));
+    $(`[data-mcrow="${id}"] [data-mcdel]`).onclick = async () => {
+      if (byStaff[id] && !(await confirmBox('確定要移除這位督導這個月的資料嗎？按「儲存」後才會真的從資料庫刪除。', '移除', true))) return;
+      $(`[data-mcrow="${id}"]`)?.remove();
+      idList = idList.filter((x) => x !== id);
+      knownIds.delete(id);
+      recalcTotals();
+      drawAddPicker();
+    };
+  };
+  idList.forEach(wireRow);
+
+  const drawAddPicker = () => {
+    const wrap = $('#mcAddWrap'); if (!wrap) return;
+    const pool = L.staff.filter((s) => s.active && s.role !== 'clerk' && !knownIds.has(s.id));
+    wrap.innerHTML = pool.length ? `<select id="mcAddPick">${opt('', '+ 新增督導…', '')}${pool.map((s) => opt(s.id, `${s.name}${s.region ? `（${s.region}）` : ''}`, '')).join('')}</select><button type="button" class="btn primary small" id="mcSave">儲存</button>` : '<button type="button" class="btn primary small" id="mcSave">儲存</button>';
+    $('#mcAddPick')?.addEventListener('change', (e) => {
+      const id = Number(e.target.value); if (!id) return;
+      knownIds.add(id); idList.push(id);
+      $('#mcBody [class=empty]')?.closest('tr')?.remove();
+      $('#mcBody').insertAdjacentHTML('beforeend', rowHtml(id));
+      wireRow(id);
+      recalcTotals();
+      drawAddPicker();
+    });
+    $('#mcSave').onclick = saveMonthlyCaseStats;
+  };
+  drawAddPicker();
+
+  async function saveMonthlyCaseStats() {
+    const btn = $('#mcSave'); btn.disabled = true;
+    try {
+      const reportText = $('#mcReport').value.trim() || null;
+      await db.upsert('monthly_case_reports', { roc_year: y, roc_month: m, report_text: reportText, created_by_staff_id: report?.created_by_staff_id || me.id, updated_by_staff_id: me.id }, 'roc_year,roc_month');
+      const rows = idList.map((id) => {
+        const val = (f) => { const v = $(`[data-mcfield="${f}"][data-staff="${id}"]`).value; return v === '' ? null : Number(v); };
+        return { roc_year: y, roc_month: m, staff_id: id, updated_by_staff_id: me.id, ...Object.fromEntries(FIELDS.map(([f]) => [f, val(f)])) };
+      });
+      if (rows.length) await db.upsertMany('monthly_case_stats', rows, 'roc_year,roc_month,staff_id');
+      const keptIds = new Set(idList);
+      for (const r of statRows) { if (!keptIds.has(r.staff_id)) await rest('DELETE', 'monthly_case_stats', { params: { roc_year: `eq.${y}`, roc_month: `eq.${m}`, staff_id: `eq.${r.staff_id}` } }); }
+      toast('已儲存');
+      drawMonthlyCaseStats(box);
+    } catch (e) { toast(e.message, true); btn.disabled = false; }
+  }
 }
 
 /* ================= 個案比對（RK 匯入） ================= */
