@@ -1375,7 +1375,7 @@ const statState = { year: new Date().getFullYear() - 1911, region: '全部', sub
 async function viewStats() {
   $('#main').innerHTML = `
   <div class="head"><h1>統計</h1></div>
-  <div class="seg" role="group" aria-label="統計子頁籤" style="margin-bottom:16px">${[['overview', '總覽'], ['monthly', '每月個案統計']].map(([k, l]) => `<button type="button" data-statsub="${k}" class="${statState.sub === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+  <div class="seg" role="group" aria-label="統計子頁籤" style="margin-bottom:16px">${[['overview', '派案統計'], ['monthly', '每月個案數統計']].map(([k, l]) => `<button type="button" data-statsub="${k}" class="${statState.sub === k ? 'on' : ''}">${l}</button>`).join('')}</div>
   <div id="stats-body"><p class="muted">載入中…</p></div>`;
   $$('[data-statsub]').forEach((b) => (b.onclick = () => { statState.sub = b.dataset.statsub; viewStats(); }));
   const box = $('#stats-body');
