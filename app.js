@@ -1897,7 +1897,8 @@ function auditCases(rosterByNid, records, asOfMonth) {
   return { results, logMinMonth, logMaxMonth, excludedCount };
 }
 
-let visitListState = { owner: '全部', month: '全部', sortDir: 'asc' };
+let visitListState = { owner: '全部', month: '全部', type: '全部', sortDir: 'asc' };
+const VISIT_DEFICIENCY_TYPES = ['電訪缺漏', '家訪缺漏', '家訪逾期'];
 
 /* ================= 家電訪稽核（原本是「個案比對」裡的一個頁籤，拆成獨立頁面；
    「個案比對」其餘功能——手動上傳個案總表比對問案、疑似漏填/案號待確認——已經
@@ -1998,9 +1999,13 @@ async function drawVisitList(box, audit) {
   const months = [...new Set(allItems.map((i) => i.m))].sort().reverse();
   const items = allItems
     .filter((i) => visitListState.owner === '全部' || i.r.owner === visitListState.owner)
-    .filter((i) => visitListState.month === '全部' || i.m === visitListState.month);
+    .filter((i) => visitListState.month === '全部' || i.m === visitListState.month)
+    .filter((i) => visitListState.type === '全部' || i.type === visitListState.type);
   const dir = visitListState.sortDir === 'desc' ? -1 : 1;
-  items.sort((a, b) => dir * a.m.localeCompare(b.m) || a.r.owner.localeCompare(b.r.owner) || a.r.name.localeCompare(b.r.name));
+  // 同類型（電訪缺漏／家訪缺漏／家訪逾期）放在一起，方便檢視；類型內部再依
+  // 月份/督導/姓名排序，跟原本的排序邏輯一致。
+  items.sort((a, b) => (VISIT_DEFICIENCY_TYPES.indexOf(a.type) - VISIT_DEFICIENCY_TYPES.indexOf(b.type))
+    || dir * a.m.localeCompare(b.m) || a.r.owner.localeCompare(b.r.owner) || a.r.name.localeCompare(b.r.name));
   const sortArrow = visitListState.sortDir === 'desc' ? '▼' : '▲';
   // 標題上方的小計刻意排除已標記「提前或延後辦理」的筆數——這份清單仍保留每一筆
   // 曾經缺漏/逾期的歷史紀錄方便追蹤，但小計、各督導總覽、個案詳情、B7-2 報表都要
@@ -2011,6 +2016,7 @@ async function drawVisitList(box, audit) {
   <div class="card filters" style="margin-bottom:10px">
     <label class="inline-check">主責督導 <select id="vlOwner">${opt('全部', '全部', visitListState.owner)}${owners.map((o) => opt(o, o, visitListState.owner)).join('')}</select></label>
     <label class="inline-check">月份 <select id="vlMonth">${opt('全部', '全部', visitListState.month)}${months.map((m) => opt(m, fmtMonth(m), visitListState.month)).join('')}</select></label>
+    <label class="inline-check">缺漏類型 <select id="vlType">${opt('全部', '全部', visitListState.type)}${VISIT_DEFICIENCY_TYPES.map((t) => opt(t, t, visitListState.type)).join('')}</select></label>
   </div>
   <div class="tbox"><table class="t"><thead><tr><th>主責督導</th><th>姓名</th><th id="th-vmonth" style="cursor:pointer;user-select:none" title="點擊排序">月份 <span class="small muted">${sortArrow}</span></th><th>缺漏類型</th><th>原因說明／提前或延後辦理</th></tr></thead>
     <tbody>${items.map((it) => {
@@ -2027,6 +2033,7 @@ async function drawVisitList(box, audit) {
     }).join('') || '<tr><td colspan="5" class="empty">目前沒有缺漏項目。</td></tr>'}</tbody></table></div>`;
   $('#vlOwner').onchange = (e) => { visitListState.owner = e.target.value; drawVisitList(box, audit); };
   $('#vlMonth').onchange = (e) => { visitListState.month = e.target.value; drawVisitList(box, audit); };
+  $('#vlType').onchange = (e) => { visitListState.type = e.target.value; drawVisitList(box, audit); };
   $('#th-vmonth').onclick = () => { visitListState.sortDir = visitListState.sortDir === 'desc' ? 'asc' : 'desc'; drawVisitList(box, audit); };
   const saveNote = async (nid, m, type, patch) => {
     try {
