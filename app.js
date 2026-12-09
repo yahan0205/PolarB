@@ -370,6 +370,10 @@ function drawNav() {
   // 底下的子頁面，點了直接跳過去，不用先進管理頁面再點一次分頁。分組設定
   // 跟管理頁面內部的分頁列共用同一份 ADMIN_GROUPS，兩邊永遠一致。
   const navHtml = ([key, href, label, re]) => {
+    if (key === 'stats') {
+      const itemsHtml = `<div class="nav-dropdown-group">${STATS_TABS.map(([k, l]) => `<a href="#/stats/${k}">${esc(l)}</a>`).join('')}</div>`;
+      return `<span class="nav-dropdown"><a href="${href}" class="${re.test(h) ? 'on' : ''}">${label}</a><div class="nav-dropdown-menu">${itemsHtml}</div></span>`;
+    }
     if (key !== 'admin') return `<a href="${href}" class="${re.test(h) ? 'on' : ''}">${label}</a>`;
     const groupsHtml = ADMIN_GROUPS.map((g) => {
       const keys = g.keys.filter((k) => k !== 'rotation' || isAdmin());
@@ -423,7 +427,7 @@ async function render() {
     else if ((m = h.match(/^#\/cgsup\/(\d+)$/)) && canSeePage('cgsup')) await viewCgSupervisionDetail(Number(m[1]));
     else if (h === '#/cases' && canSeePage('cases')) await viewCases();
     else if (h === '#/report' && canSeePage('report')) await viewReport();
-    else if (h === '#/stats' && canSeePage('stats')) await viewStats();
+    else if ((m = h.match(/^#\/stats(?:\/(overview|monthly))?$/)) && canSeePage('stats')) await viewStats(m[1]);
     else if (h === '#/reports' && canSeePage('reports')) await viewReportCenter();
     else if (h === '#/admin/rotation' && isAdmin()) await viewRotationAdmin();
     else if ((m = h.match(/^#\/admin(?:\/(\w+))?$/)) && canSeePage('admin')) await viewAdmin(m[1] || 'units');
@@ -1371,13 +1375,16 @@ function download(name, lines) {
 }
 
 /* ================= 統計 ================= */
+// 跟導覽列「統計」下拉選單共用同一份分頁設定，兩邊永遠一致（比照 ADMIN_GROUPS）。
+const STATS_TABS = [['overview', '派案統計'], ['monthly', '每月個案數統計']];
 const statState = { year: new Date().getFullYear() - 1911, region: '全部', sub: 'overview' };
-async function viewStats() {
+async function viewStats(sub) {
+  if (sub) statState.sub = sub;
   $('#main').innerHTML = `
   <div class="head"><h1>統計</h1></div>
-  <div class="seg" role="group" aria-label="統計子頁籤" style="margin-bottom:16px">${[['overview', '派案統計'], ['monthly', '每月個案數統計']].map(([k, l]) => `<button type="button" data-statsub="${k}" class="${statState.sub === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+  <div class="seg" role="group" aria-label="統計子頁籤" style="margin-bottom:16px">${STATS_TABS.map(([k, l]) => `<button type="button" data-statsub="${k}" class="${statState.sub === k ? 'on' : ''}">${l}</button>`).join('')}</div>
   <div id="stats-body"><p class="muted">載入中…</p></div>`;
-  $$('[data-statsub]').forEach((b) => (b.onclick = () => { statState.sub = b.dataset.statsub; viewStats(); }));
+  $$('[data-statsub]').forEach((b) => (b.onclick = () => { location.hash = `#/stats/${b.dataset.statsub}`; }));
   const box = $('#stats-body');
   if (statState.sub === 'monthly') await drawMonthlyCaseStats(box);
   else await drawStatsOverview(box);
