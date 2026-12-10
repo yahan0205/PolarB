@@ -90,6 +90,10 @@ legend { font-size: 14px; color: var(--ink2); padding: 0; margin-bottom: 6px; }
 table.t { width: 100%; border-collapse: collapse; }
 table.t thead { position: sticky; top: 0; z-index: 2; }
 table.t th { font-weight: 500; text-align: left; font-size: 14px; color: var(--muted); padding: 10px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; background: #FAFBF9; }
+/* 總計這類放在 tfoot 的列也用 sticky 固定在 .tbox 捲動範圍最下方，跟表頭一樣不用捲到底才看到；
+   tfoot 本身不透明背景蓋住後面捲過的列，不然文字會重疊看不清楚。 */
+table.t tfoot { position: sticky; bottom: 0; z-index: 2; }
+table.t tfoot tr { background: var(--card); }
 table.t td { padding: 11px 12px; border-bottom: 1px solid var(--line2); font-size: 14px; vertical-align: top; }
 table.t tr:last-child td { border-bottom: 0; }
 table.t tr.click { cursor: pointer; } table.t tr.click:hover td { background: #F7F9F6; }
