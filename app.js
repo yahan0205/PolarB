@@ -1890,6 +1890,7 @@ async function drawReconciliation(box) {
     ]);
   } catch (e) { box.innerHTML = `<div class="card"><p class="err-text">${esc(e.message)}</p></div>`; return; }
   const runInfo = runRows[0] || null;
+  items = items.slice().sort((a, b) => (b.is_diff === a.is_diff ? 0 : b.is_diff ? 1 : -1));
   const years = []; for (let k = currentRocYM().y + 1; k >= 113; k--) years.push(k);
   const totalCare = items.reduce((a, r) => a + (Number(r.care_fee) || 0), 0);
   const totalRenbao = items.reduce((a, r) => a + (Number(r.renbao_fee) || 0), 0);
