@@ -575,12 +575,114 @@ async function rotationAmend(id) {
   try { await rotationRpc('rotation_amend_reason', { p_change_id: id, p_reason: reason }); toast('原因已更正，原紀錄仍保留'); render(); }
   catch(e) { toast(e.message,true); }
 }
+
+// ---- 輪替系統 Log：以每筆問案為單位，記載輪接預計分配到的主責居督、最終成案
+// 居督，以及備註（未成案後額度釋出、人工改派原因）。允許刪除過的問案（inquiries_v
+// 查不到資料）在這份清單裡被略過不顯示——刪除原因本身已經記在 rotation_changes
+// 的「[刪除問案 ...]」文字裡，只是沒有個案姓名／狀態可以呈現一整列。
+function buildRotationLog(allocs, changes, inqRows) {
+  const allocByInquiry = new Map();
+  for (const a of allocs) { if (!allocByInquiry.has(a.inquiry_id)) allocByInquiry.set(a.inquiry_id, []); allocByInquiry.get(a.inquiry_id).push(a); }
+  for (const list of allocByInquiry.values()) list.sort((x, y) => x.id - y.id);
+  const changesByInquiry = new Map();
+  for (const c of changes) { if (!changesByInquiry.has(c.inquiry_id)) changesByInquiry.set(c.inquiry_id, []); changesByInquiry.get(c.inquiry_id).push(c); }
+  for (const list of changesByInquiry.values()) list.sort((x, y) => new Date(x.changed_at) - new Date(y.changed_at));
+  const inquiryById = new Map(inqRows.map((r) => [r.id, r]));
+  const log = [];
+  for (const [inquiryId, allocList] of allocByInquiry) {
+    const r = inquiryById.get(inquiryId);
+    if (!r) continue;
+    const notes = [];
+    if (r.status === '未成案') {
+      const reasonText = [r.nc_reason_name, r.nc_note].filter(Boolean).join('：');
+      notes.push(`未成案${reasonText ? `（${reasonText}）` : ''}，輪接額度已釋出`);
+    }
+    for (const c of (changesByInquiry.get(inquiryId) || [])) {
+      const fromName = L.staffById[c.previous_staff_id]?.name || '—';
+      const toName = L.staffById[c.new_staff_id]?.name || '—';
+      notes.push(`主責由「${fromName}」改派為「${toName}」（原因：${c.reason}；${fmtTime(c.changed_at)}）`);
+    }
+    log.push({
+      inquiryId, timestamp: r.created_at, region: r.region, code: r.code, clientName: r.client_name,
+      status: r.status, expectedStaffId: allocList[0].assigned_staff_id,
+      finalStaffId: r.status === '成案' ? r.lead_staff_id : null,
+      note: notes.join('；'),
+    });
+  }
+  log.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+  return log;
+}
+function renderRotationLogSection(rotationLog, state) {
+  const rows = rotationLog.filter((x) => state.region === '全部' || x.region === state.region);
+  return `<section class="card stack" style="margin-top:16px">
+    <h2 style="margin:0">管理 · 輪替系統 Log</h2>
+    <p class="small muted" style="margin:0">以每筆問案為單位記載：輪接預計分配到的主責居督、最終成案居督；未成案後額度釋出、人工改派原因都會列在備註裡。</p>
+    <div class="card filters" style="margin:0"><label class="inline-check">區域 <select id="rlog-region">${opt('全部', '全部', state.region)}${REGIONS.map((r) => opt(r, r, state.region)).join('')}</select></label>
+      <span class="small muted">共 ${rows.length} 筆</span></div>
+    <div class="tbox"><table class="t"><thead><tr><th>時間戳</th><th>區域</th><th>個案姓名</th><th>輪替預計主責居督</th><th>最終成案居督</th><th>備註</th></tr></thead>
+      <tbody>${rows.map((x) => `<tr><td class="nowrap">${fmtTime(x.timestamp)}</td><td class="nowrap">${esc(x.region)}</td><td class="nowrap">${esc(x.clientName || '')}</td>
+        <td class="nowrap">${esc(L.staffById[x.expectedStaffId]?.name || '未知人員')}</td>
+        <td class="nowrap">${x.finalStaffId ? esc(L.staffById[x.finalStaffId]?.name || '未知人員') : '—'}</td>
+        <td>${esc(x.note || '—')}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">目前沒有輪接紀錄。</td></tr>'}</tbody></table></div>
+  </section>`;
+}
+
+// ---- 各輪接人員承接案量面板：以實際成案結果計算（狀態＝成案才算，依簽約日／
+// 照會日／問案日歸入月份），人工改派走的案子算在最終承接的人身上；未成案、
+// 額度已釋出的不計入。名單取「目前輪接名單」（各區最新一輪 generation 的順位
+// 人員），跟上面輪接設定區塊用的是同一份 configs。
+function monthKeyOf(dateStr) { return dateStr ? dateStr.slice(0, 7) : null; }
+function recentMonthKeys(n) {
+  const out = []; const d = new Date();
+  for (let i = 0; i < n; i++) { out.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`); d.setMonth(d.getMonth() - 1); }
+  return out;
+}
+function buildCaseloadCounts(inqRows) {
+  const byStaff = new Map();
+  for (const r of inqRows) {
+    if (r.status !== '成案' || !r.lead_staff_id) continue;
+    const mk = monthKeyOf(r.contract_date || r.referral_date || r.inquiry_date);
+    if (!mk) continue;
+    if (!byStaff.has(r.lead_staff_id)) byStaff.set(r.lead_staff_id, new Map());
+    const m = byStaff.get(r.lead_staff_id);
+    m.set(mk, (m.get(mk) || 0) + 1);
+  }
+  return byStaff;
+}
+function caseloadCount(byStaff, staffId, months) {
+  const m = byStaff.get(staffId);
+  if (!m) return 0;
+  return months.reduce((sum, mk) => sum + (m.get(mk) || 0), 0);
+}
+function renderCaseloadSection(configs, byStaff, mode) {
+  const months = mode === 'month' ? recentMonthKeys(1) : recentMonthKeys(3);
+  const label = mode === 'month' ? '當月' : '近三個月';
+  return `<section class="card stack" style="margin-top:16px">
+    <div class="head" style="margin-bottom:0"><h2 style="margin:0">各輪接人員承接案量</h2>
+      <div class="right"><button type="button" class="btn" id="rlog-caseload-toggle">切換為顯示${mode === 'month' ? '近三個月' : '當月'}</button></div></div>
+    <p class="small muted" style="margin:0">以實際成案結果計算（狀態＝成案，依簽約日／照會日歸入月份）；未成案、額度已釋出的不計入。目前顯示：${label}</p>
+    ${configs.map((cfg) => {
+      const staffIds = [...new Set((cfg.slots || []).map((s) => s.staff_id))];
+      return `<div class="tbox" style="margin-top:8px"><table class="t"><thead><tr><th colspan="2">${esc(cfg.region)}</th></tr><tr><th>督導</th><th class="num">${label}案量</th></tr></thead>
+      <tbody>${staffIds.length ? staffIds.map((sid) => `<tr><td>${esc(L.staffById[sid]?.name || '未知人員')}</td><td class="num">${caseloadCount(byStaff, sid, months)}</td></tr>`).join('') : '<tr><td colspan="2" class="empty">尚未設定輪接名單</td></tr>'}</tbody></table></div>`;
+    }).join('')}
+  </section>`;
+}
 async function viewRotationAdmin() {
   if (!isAdmin()) throw new Error('僅管理者可修改輪接設定');
   const configs = await Promise.all(REGIONS.map(rotationState));
+  const [allocs, changes, inqRows] = await Promise.all([
+    db.all('rotation_allocations', { select: 'id,inquiry_id,region,assigned_staff_id,allocated_at,released_at' }),
+    db.all('rotation_changes', { select: 'id,inquiry_id,previous_staff_id,new_staff_id,reason,changed_at' }),
+    db.all('inquiries_v', { select: 'id,region,client_name,status,lead_staff_id,created_at,contract_date,referral_date,inquiry_date,nc_reason_name,nc_note,code' }),
+  ]);
+  const rotationLog = buildRotationLog(allocs, changes, inqRows);
+  const caseloadByStaff = buildCaseloadCounts(inqRows);
   let region = me.region && REGIONS.includes(me.region) ? me.region : REGIONS[0];
   let choices = [];
   let enabledChoice=Boolean(configs[REGIONS.indexOf(region)].enabled);
+  let rotationLogState = { region: '全部' };
+  let caseloadMode = 'month';
   const main = $('#main');
   const draw = () => {
     const state = configs[REGIONS.indexOf(region)];
@@ -593,7 +695,11 @@ async function viewRotationAdmin() {
       <div id="rotation-edit-list" class="stack">${choices.map((staffId,i)=>`<div class="rotation-edit-row"><span>順位 ${i+1}</span><select data-slot="${i}">${eligible.map((x)=>opt(x.id,x.name,staffId)).join('')}</select>
        <button class="btn small" data-up="${i}" ${i===0?'disabled':''}>上移</button><button class="btn small" data-down="${i}" ${i===choices.length-1?'disabled':''}>下移</button><button class="btn small" data-remove="${i}">移除</button></div>`).join('')}</div>
       <div class="acts"><button class="btn" type="button" id="rotation-add" ${!eligible.length?'disabled':''}>＋ 增加順位</button><button class="btn primary" type="button" id="rotation-save">儲存設定</button></div>
-      <p class="small muted">同一居督可重複選擇，例如甲－乙－甲－丙；異動順序會建立新的循環版本。若停用後重新啟用，請確認名單再儲存。</p></section>`;
+      <p class="small muted">同一居督可重複選擇，例如甲－乙－甲－丙；異動順序會建立新的循環版本。若停用後重新啟用，請確認名單再儲存。</p></section>
+      ${renderCaseloadSection(configs, caseloadByStaff, caseloadMode)}
+      ${renderRotationLogSection(rotationLog, rotationLogState)}`;
+    $('#rlog-caseload-toggle').onclick = () => { caseloadMode = caseloadMode === 'month' ? 'recent3' : 'month'; draw(); };
+    $('#rlog-region').onchange = (e) => { rotationLogState.region = e.target.value; draw(); };
     $('#rotation-region').onchange=(e)=>{ region=e.target.value; const next=configs[REGIONS.indexOf(region)];enabledChoice=Boolean(next.enabled); choices=next.slots.map((x)=>x.staff_id); draw(); };
     $('#rotation-enabled').onchange=(e)=>{enabledChoice=e.target.checked;};
     $$('[data-slot]').forEach((el)=>el.onchange=()=>{choices[Number(el.dataset.slot)]=Number(el.value);});
