@@ -427,7 +427,7 @@ async function render() {
     else if ((m = h.match(/^#\/cgsup\/(\d+)$/)) && canSeePage('cgsup')) await viewCgSupervisionDetail(Number(m[1]));
     else if (h === '#/cases' && canSeePage('cases')) await viewCases();
     else if (h === '#/report' && canSeePage('report')) await viewReport();
-    else if ((m = h.match(/^#\/stats(?:\/(overview|monthly))?$/)) && canSeePage('stats')) await viewStats(m[1]);
+    else if ((m = h.match(/^#\/stats(?:\/(overview|monthly|reconciliation))?$/)) && canSeePage('stats')) await viewStats(m[1]);
     else if (h === '#/reports' && canSeePage('reports')) await viewReportCenter();
     else if (h === '#/admin/rotation' && isAdmin()) await viewRotationAdmin();
     else if ((m = h.match(/^#\/admin(?:\/(\w+))?$/)) && canSeePage('admin')) await viewAdmin(m[1] || 'units');
@@ -1482,7 +1482,7 @@ function download(name, lines) {
 
 /* ================= 統計 ================= */
 // 跟導覽列「統計」下拉選單共用同一份分頁設定，兩邊永遠一致（比照 ADMIN_GROUPS）。
-const STATS_TABS = [['overview', '派案統計'], ['monthly', '每月個案數統計']];
+const STATS_TABS = [['overview', '派案統計'], ['monthly', '每月個案數統計'], ['reconciliation', '核銷比對']];
 const statState = { year: new Date().getFullYear() - 1911, region: '全部', sub: 'overview' };
 async function viewStats(sub) {
   if (sub) statState.sub = sub;
@@ -1493,6 +1493,7 @@ async function viewStats(sub) {
   $$('[data-statsub]').forEach((b) => (b.onclick = () => { location.hash = `#/stats/${b.dataset.statsub}`; }));
   const box = $('#stats-body');
   if (statState.sub === 'monthly') await drawMonthlyCaseStats(box);
+  else if (statState.sub === 'reconciliation') await drawReconciliation(box);
   else await drawStatsOverview(box);
 }
 
@@ -1677,6 +1678,329 @@ async function drawMonthlyCaseStats(box) {
       drawMonthlyCaseStats(box);
     } catch (e) { toast(e.message, true); btn.disabled = false; }
   }
+}
+
+/* ================= 核銷比對 =================
+   把原本在 Excel 增益集上跑的「照管系統 vs 仁寶系統」核銷比對巨集搬進系統，
+   比對規則（姓名/福利身分別/服務項目類別的標準化、補助用申報費用、自費用
+   次數×單價重算）跟原巨集逐項對過，細節見 sql/35_reconciliation.sql。 */
+const isNum = (v) => v !== undefined && v !== null && v !== '' && isFinite(Number(v));
+// 標頭文字裡常常夾著 \n（合併欄位的子標頭），比對前先把換行拿掉再比較。
+function indexHeaders(headerRow) {
+  const map = {};
+  (headerRow || []).forEach((h, i) => {
+    const norm = (h === undefined || h === null) ? '' : String(h).replace(/[\r\n]/g, '').trim();
+    if (norm && !(norm in map)) map[norm] = i;
+  });
+  return map;
+}
+const standardizePatientName = (name) => String(name ?? '').trim().replace(/\s*\([^)]*\)/g, '').replace(/\s+/g, '');
+// 仁寶跟照管對同一個服務項目的文字描述偶爾不同，目前只發現這兩組不一致
+// （照管系統的文字為準）；之後如果再發現新的不一致，往這個表加一行即可。
+const SERVICE_CATEGORY_FIXUPS = { 'BA04協助進食或管灌餵食': 'BA04協助餵食或灌食', 'SC09居家短照服務': 'SC09短照-居家喘息服務' };
+function standardizeServiceCategory(raw) {
+  let s = String(raw ?? '').trim();
+  if (SERVICE_CATEGORY_FIXUPS[s]) s = SERVICE_CATEGORY_FIXUPS[s];
+  return s.replace(/\s*\([^)]*\)/g, '').replace(/\s+/g, '');
+}
+const WELFARE_STATUS_GROUPS = [
+  ['第二類', ['長照中低收（1.5~2.5倍）', '中低收', '第二類']],
+  ['第一類', ['第一類-中低收入戶或中低老津1.5倍以下', '第一類-社會救助法低收入戶', '社會救助法低收入戶（未達1倍）', '長照低收（未達1.5倍）', '第一類']],
+  ['第三類', ['第三類', '一般戶']],
+];
+function standardizeWelfareStatus(raw) {
+  const s = String(raw ?? '').trim().replace(/\s+/g, '');
+  for (const [out, list] of WELFARE_STATUS_GROUPS) if (list.includes(s)) return out;
+  return s;
+}
+function guessRocMonthFromFilename(name) {
+  const m = String(name || '').match(/(\d{4})年(\d{1,2})月/);
+  if (!m) return null;
+  const yNum = Number(m[1]);
+  return { y: yNum > 1911 ? yNum - 1911 : yNum, m: Number(m[2]) };
+}
+
+// 照管系統「服務費用項目清冊」（B碼清冊／SC清冊）：標頭在第 5 列（0-index 4），
+// 資料從第 6 列（0-index 5）開始，用標頭文字比對欄位，不用固定欄位位置（比
+// 固定欄位位置穩固，欄位順序萬一調整也不受影響）。
+async function parseCareFile(file) {
+  const XLSX = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs');
+  const buf = await file.arrayBuffer();
+  const wb = XLSX.read(buf, { type: 'array', cellDates: true });
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  const aoa = XLSX.utils.sheet_to_json(ws, { header: 1 });
+  const idx = indexHeaders(aoa[4]);
+  const need = ['個案姓名', '福利身分別', '服務項目類別', '次數', '申報費用'];
+  const missingHeaders = need.filter((h) => idx[h] === undefined);
+  const map = new Map();
+  let total = 0, skipped = 0;
+  if (!missingHeaders.length) {
+    for (const row of aoa.slice(5)) {
+      if (!row || !row.some((c) => c !== undefined && c !== '' && c !== null)) continue;
+      total++;
+      const nameRaw = row[idx['個案姓名']];
+      const count = row[idx['次數']], fee = row[idx['申報費用']];
+      if (!nameRaw || !isNum(count) || !isNum(fee)) { skipped++; continue; }
+      const name = standardizePatientName(nameRaw);
+      const welfare = standardizeWelfareStatus(row[idx['福利身分別']]);
+      const category = standardizeServiceCategory(row[idx['服務項目類別']]);
+      const key = `${name}||${welfare}||${category}`;
+      const cur = map.get(key) || { name, welfare, category, count: 0, fee: 0 };
+      cur.count += Number(count); cur.fee += Number(fee);
+      map.set(key, cur);
+    }
+  }
+  return { map, total, skipped, missingHeaders };
+}
+
+// 仁寶系統「服務紀錄總表」：標頭在第 3 列（0-index 2），資料從第 5 列
+// （0-index 4）開始——跟每月個案數統計同步腳本讀的是同一份報表，但這裡
+// 多抓金額、福利身分別、A單位、個管等核銷比對需要的欄位。姓名／福利身分別
+// 遇到空白時沿用上一筆有效值（仁寶偶爾會有合併儲存格視覺效果但資料是空的
+// 狀況，沿用原巨集的防呆邏輯）。
+async function parseRenbaoReconFile(file) {
+  const XLSX = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs');
+  const buf = await file.arrayBuffer();
+  const wb = XLSX.read(buf, { type: 'array', cellDates: true });
+  const ws = wb.Sheets[wb.SheetNames.includes('服務紀錄總表') ? '服務紀錄總表' : wb.SheetNames[0]];
+  const aoa = XLSX.utils.sheet_to_json(ws, { header: 1 });
+  const idx = indexHeaders(aoa[2]);
+  const need = ['服務項目代碼', '服務項目類別', '姓名', '服務類別1.補助2.自費', '項目服務次數', '項目單價', '申報費用(S)+(A)', '督導員姓名', '福利身份別', 'A單位名稱', 'A個管姓名'];
+  const missingHeaders = need.filter((h) => idx[h] === undefined);
+  const subsidized = new Map(), selfPay = new Map();
+  let total = 0, skipped = 0;
+  if (!missingHeaders.length) {
+    let lastName = '', lastWelfare = '';
+    for (const row of aoa.slice(4)) {
+      if (!row || !row.some((c) => c !== undefined && c !== '' && c !== null)) continue;
+      total++;
+      const nameCell = row[idx['姓名']];
+      if (nameCell !== undefined && nameCell !== null && String(nameCell).trim() !== '') {
+        lastName = String(nameCell).trim();
+        lastWelfare = String(row[idx['福利身份別']] ?? '').trim();
+      }
+      if (!lastName) { skipped++; continue; }
+      const itemCode = row[idx['服務項目代碼']], itemCategoryRaw = row[idx['服務項目類別']];
+      if (!itemCode && !itemCategoryRaw) { skipped++; continue; }
+      const count = row[idx['項目服務次數']], fee = row[idx['申報費用(S)+(A)']], unitPrice = row[idx['項目單價']];
+      if (!isNum(count) || !isNum(fee)) { skipped++; continue; }
+      const name = standardizePatientName(lastName);
+      const welfare = standardizeWelfareStatus(lastWelfare);
+      const category = standardizeServiceCategory(`${String(itemCode ?? '').trim()}${String(itemCategoryRaw ?? '').trim()}`);
+      const key = `${name}||${welfare}||${category}`;
+      const supervisor = String(row[idx['督導員姓名']] ?? '').trim();
+      const aUnit = String(row[idx['A單位名稱']] ?? '').trim();
+      const caseManager = String(row[idx['A個管姓名']] ?? '').trim();
+      const payType = String(row[idx['服務類別1.補助2.自費']] ?? '').trim();
+      if (payType === '2' || payType === '自費') {
+        if (!isNum(unitPrice)) { skipped++; continue; }
+        const cur = selfPay.get(key) || { name, welfare, category, count: 0, fee: 0, supervisor, aUnit, caseManager };
+        cur.count += Number(count); cur.fee += Number(count) * Number(unitPrice);
+        selfPay.set(key, cur);
+      } else {
+        const cur = subsidized.get(key) || { name, welfare, category, count: 0, fee: 0, supervisor, aUnit, caseManager };
+        cur.count += Number(count); cur.fee += Number(fee);
+        subsidized.set(key, cur);
+      }
+    }
+  }
+  return { subsidized, selfPay, total, skipped, missingHeaders };
+}
+
+function mergeCareMaps(a, b) {
+  const out = new Map(a);
+  for (const [k, v] of b) {
+    const cur = out.get(k);
+    out.set(k, cur ? { ...cur, count: cur.count + v.count, fee: cur.fee + v.fee } : { ...v });
+  }
+  return out;
+}
+// 補助比對：以照管、仁寶（補助）兩邊 key 的聯集逐筆比對；任一邊缺資料、或
+// 兩邊都有但次數/費用不一致，都算有差異（is_diff），跟原巨集的紅色標記邏輯
+// 一致。主責居督/A單位/個管是仁寶系統裡的原始文字，照管系統沒有這些欄位。
+function buildReconciliationItems(careMap, renbaoSubsidizedMap) {
+  const keys = new Set([...careMap.keys(), ...renbaoSubsidizedMap.keys()]);
+  return [...keys].sort().map((key) => {
+    const c = careMap.get(key), r = renbaoSubsidizedMap.get(key);
+    const [person_name, welfare_status, service_category] = key.split('||');
+    const is_diff = Boolean(c) !== Boolean(r) || (c && r && (c.count !== r.count || c.fee !== r.fee));
+    return {
+      person_name, welfare_status, service_category,
+      care_count: c ? c.count : null, care_fee: c ? c.fee : null,
+      renbao_count: r ? r.count : null, renbao_fee: r ? r.fee : null,
+      supervisor_name: r?.supervisor || null, a_unit_name: r?.aUnit || null, case_manager_name: r?.caseManager || null,
+      is_diff: Boolean(is_diff),
+    };
+  });
+}
+function buildSelfPayItems(selfPayMap) {
+  return [...selfPayMap.keys()].sort().map((key) => {
+    const v = selfPayMap.get(key);
+    const [person_name, welfare_status, service_category] = key.split('||');
+    return { person_name, welfare_status, service_category, pay_count: v.count, pay_fee: v.fee, supervisor_name: v.supervisor || null, a_unit_name: v.aUnit || null, case_manager_name: v.caseManager || null };
+  });
+}
+
+// 整批覆蓋：同一個月重新上傳會先刪舊資料再寫新的，不是累加，避免重複上傳
+// 造成數字加倍（跟每月個案數統計「重新儲存整頁」的邏輯一致）。
+async function saveReconciliation(y, m, { items, selfPay, totals, fileNames }) {
+  await Promise.all([
+    rest('DELETE', 'reconciliation_items', { params: { roc_year: `eq.${y}`, roc_month: `eq.${m}` } }),
+    rest('DELETE', 'reconciliation_self_pay', { params: { roc_year: `eq.${y}`, roc_month: `eq.${m}` } }),
+  ]);
+  if (items.length) await db.insertMany('reconciliation_items', items.map((it) => ({ roc_year: y, roc_month: m, ...it })));
+  if (selfPay.length) await db.insertMany('reconciliation_self_pay', selfPay.map((it) => ({ roc_year: y, roc_month: m, ...it })));
+  await db.upsert('reconciliation_runs', {
+    roc_year: y, roc_month: m, care_file_names: fileNames.care, renbao_file_name: fileNames.renbao,
+    total_care_fee: totals.care, total_renbao_fee: totals.renbao, total_self_pay_fee: totals.selfPay,
+    has_diff: totals.care !== totals.renbao, run_by_staff_id: me.id, run_at: new Date().toISOString(),
+  }, 'roc_year,roc_month');
+}
+
+async function exportReconciliation(y, m, items, selfPay, totalCare, totalRenbao, totalSelfPay) {
+  const XLSX = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs');
+  const mainRows = [
+    ['個案姓名', '福利身分別', '服務項目類別', '照管次數', '照管費用', '仁寶次數', '仁寶費用', '比對結果', '主責居督', '主責A單位', '主責個管'],
+    ...items.map((r) => [r.person_name, r.welfare_status, r.service_category, r.care_count, r.care_fee, r.renbao_count, r.renbao_fee,
+      r.is_diff ? '不一致' : '一致', r.supervisor_name || '', r.a_unit_name || '', r.case_manager_name || '']),
+    ['總計', '', '', '', totalCare, '', totalRenbao, totalCare === totalRenbao ? '一致' : '不一致', '', '', ''],
+  ];
+  const selfRows = [
+    ['個案姓名', '福利身分別', '服務項目類別', '次數', '自費費用', '主責居督', '主責A單位', '主責個管'],
+    ...selfPay.map((r) => [r.person_name, r.welfare_status, r.service_category, r.pay_count, r.pay_fee, r.supervisor_name || '', r.a_unit_name || '', r.case_manager_name || '']),
+    ['總計', '', '', '', totalSelfPay, '', '', ''],
+  ];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(mainRows), '核銷分析');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(selfRows), '自費分析');
+  XLSX.writeFile(wb, `${y}年${String(m).padStart(2, '0')}月核銷分析.xlsx`);
+}
+
+let reconState = null;
+async function drawReconciliation(box) {
+  if (!reconState) { const now = currentRocYM(); reconState = { year: now.y, month: now.m }; }
+  const canEdit = isDirector();
+  const y = reconState.year, m = reconState.month;
+  let runRows, items, selfPay;
+  try {
+    [runRows, items, selfPay] = await Promise.all([
+      db.all('reconciliation_runs', { roc_year: `eq.${y}`, roc_month: `eq.${m}` }),
+      db.all('reconciliation_items', { roc_year: `eq.${y}`, roc_month: `eq.${m}`, order: 'person_name,welfare_status,service_category' }),
+      db.all('reconciliation_self_pay', { roc_year: `eq.${y}`, roc_month: `eq.${m}`, order: 'person_name,welfare_status,service_category' }),
+    ]);
+  } catch (e) { box.innerHTML = `<div class="card"><p class="err-text">${esc(e.message)}</p></div>`; return; }
+  const runInfo = runRows[0] || null;
+  const years = []; for (let k = currentRocYM().y + 1; k >= 113; k--) years.push(k);
+  const totalCare = items.reduce((a, r) => a + (Number(r.care_fee) || 0), 0);
+  const totalRenbao = items.reduce((a, r) => a + (Number(r.renbao_fee) || 0), 0);
+  const totalSelfPay = selfPay.reduce((a, r) => a + (Number(r.pay_fee) || 0), 0);
+
+  box.innerHTML = `
+  <div class="filters" style="margin-bottom:16px">
+    <button type="button" class="btn small" id="rcPrev">‹ 上個月</button>
+    <label class="inline-check">年<select id="rcYear">${years.map((k) => opt(k, `${k}`, y)).join('')}</select></label>
+    <label class="inline-check">月<select id="rcMonth">${Array.from({ length: 12 }, (_, i) => i + 1).map((k) => opt(k, `${k}`, m)).join('')}</select></label>
+    <button type="button" class="btn small" id="rcNext">下個月 ›</button>
+    ${items.length || selfPay.length ? '<button type="button" class="btn" id="rcExport">匯出下載</button>' : ''}
+  </div>
+  ${canEdit ? `<div class="card stack" style="margin-bottom:16px">
+    <h2 style="margin:0">上傳比對檔案</h2>
+    <p class="small muted" style="margin:0">照管系統「服務費用項目清冊」固定有 B 碼、SC 碼兩份，仁寶系統用每月同步在抓的「服務紀錄總表」。分析完會自動從仁寶檔名偵測月份，送出前請確認上方年月；重新上傳會覆蓋這個月已有的資料。</p>
+    <label class="f">照管系統 B 碼清冊<input type="file" id="rcCareB" accept=".xlsx,.xls"></label>
+    <label class="f">照管系統 SC 碼清冊<input type="file" id="rcCareSC" accept=".xlsx,.xls"></label>
+    <label class="f">仁寶系統服務紀錄總表<input type="file" id="rcRenbao" accept=".xlsx,.xls"></label>
+    <p class="err-text" id="rcErr" hidden></p>
+    <div id="rcPreview"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button type="button" class="btn" id="rcAnalyze">分析比對</button>
+      <button type="button" class="btn primary" id="rcSave" hidden>確認儲存</button>
+    </div>
+  </div>` : ''}
+  ${runInfo ? `<p class="small muted">最後比對時間：${fmtTime(runInfo.run_at)}${runInfo.run_by_staff_id ? `（${esc(L.staffById[runInfo.run_by_staff_id]?.name || '')}）` : ''}</p>` : ''}
+  <div class="card" style="margin-bottom:16px">
+    <h2 style="margin:0 0 10px">補助比對（照管系統 vs 仁寶系統）</h2>
+    <div class="tbox"><table class="t"><thead><tr>
+      <th>個案姓名</th><th>福利身分別</th><th>服務項目類別</th>
+      <th class="num">照管次數</th><th class="num">照管費用</th>
+      <th class="num">仁寶次數</th><th class="num">仁寶費用</th>
+      <th>主責居督</th><th>主責A單位</th><th>主責個管</th>
+    </tr></thead>
+    <tbody>${items.map((r) => `<tr${r.is_diff ? ' style="background:var(--bad-bg)"' : ''}>
+      <td class="nowrap">${esc(r.person_name)}</td><td class="nowrap">${esc(r.welfare_status)}</td><td>${esc(r.service_category)}</td>
+      <td class="num">${r.care_count ?? '—'}</td><td class="num">${r.care_fee ?? '—'}</td>
+      <td class="num">${r.renbao_count ?? '—'}</td><td class="num">${r.renbao_fee ?? '—'}</td>
+      <td class="nowrap">${esc(r.supervisor_name || '')}</td><td class="nowrap">${esc(r.a_unit_name || '')}</td><td class="nowrap">${esc(r.case_manager_name || '')}</td>
+    </tr>`).join('') || '<tr><td colspan="10" class="empty">這個月還沒有比對資料。</td></tr>'}</tbody>
+    ${items.length ? `<tfoot><tr style="background:${totalCare === totalRenbao ? 'var(--ok-bg)' : 'var(--bad-bg)'}"><td colspan="3"><strong>總計</strong></td><td></td><td class="num"><strong>${totalCare}</strong></td><td></td><td class="num"><strong>${totalRenbao}</strong></td><td colspan="3"></td></tr></tfoot>` : ''}
+    </table></div>
+  </div>
+  <div class="card">
+    <h2 style="margin:0 0 10px">自費分析</h2>
+    <div class="tbox"><table class="t"><thead><tr><th>個案姓名</th><th>福利身分別</th><th>服務項目類別</th><th class="num">次數</th><th class="num">自費費用</th><th>主責居督</th><th>主責A單位</th><th>主責個管</th></tr></thead>
+    <tbody>${selfPay.map((r) => `<tr><td class="nowrap">${esc(r.person_name)}</td><td class="nowrap">${esc(r.welfare_status)}</td><td>${esc(r.service_category)}</td>
+      <td class="num">${r.pay_count}</td><td class="num">${r.pay_fee}</td>
+      <td class="nowrap">${esc(r.supervisor_name || '')}</td><td class="nowrap">${esc(r.a_unit_name || '')}</td><td class="nowrap">${esc(r.case_manager_name || '')}</td>
+    </tr>`).join('') || '<tr><td colspan="8" class="empty">這個月沒有自費資料。</td></tr>'}</tbody>
+    ${selfPay.length ? `<tfoot><tr><td colspan="3"><strong>總計</strong></td><td></td><td class="num"><strong>${totalSelfPay}</strong></td><td colspan="3"></td></tr></tfoot>` : ''}
+    </table></div>
+  </div>`;
+
+  const gotoMonth = (ny, nm) => { reconState = { year: ny, month: nm }; drawReconciliation(box); };
+  $('#rcYear').onchange = (e) => gotoMonth(Number(e.target.value), m);
+  $('#rcMonth').onchange = (e) => gotoMonth(y, Number(e.target.value));
+  $('#rcPrev').onclick = () => { const total = y * 12 + m - 2; gotoMonth(Math.floor(total / 12), (total % 12) + 1); };
+  $('#rcNext').onclick = () => { const total = y * 12 + m; gotoMonth(Math.floor(total / 12), (total % 12) + 1); };
+  $('#rcExport')?.addEventListener('click', () => exportReconciliation(y, m, items, selfPay, totalCare, totalRenbao, totalSelfPay));
+  if (!canEdit) return;
+
+  let analyzed = null;
+  $('#rcAnalyze').onclick = async () => {
+    const er = $('#rcErr'); er.hidden = true; $('#rcSave').hidden = true;
+    const fB = $('#rcCareB').files[0], fSC = $('#rcCareSC').files[0], fR = $('#rcRenbao').files[0];
+    if (!fB || !fSC || !fR) { er.textContent = '請選擇三個檔案（B 碼清冊、SC 碼清冊、仁寶服務紀錄總表）'; er.hidden = false; return; }
+    const btn = $('#rcAnalyze'); btn.disabled = true;
+    try {
+      const [careB, careSC, renbao] = await Promise.all([parseCareFile(fB), parseCareFile(fSC), parseRenbaoReconFile(fR)]);
+      const missing = [...new Set([...careB.missingHeaders, ...careSC.missingHeaders, ...renbao.missingHeaders])];
+      if (missing.length) { er.textContent = `找不到欄位：${missing.join('、')}，請確認匯出格式是否正確`; er.hidden = false; return; }
+      const careMap = mergeCareMaps(careB.map, careSC.map);
+      const items2 = buildReconciliationItems(careMap, renbao.subsidized);
+      const selfPay2 = buildSelfPayItems(renbao.selfPay);
+      const totalCare2 = items2.reduce((a, r) => a + (Number(r.care_fee) || 0), 0);
+      const totalRenbao2 = items2.reduce((a, r) => a + (Number(r.renbao_fee) || 0), 0);
+      const totalSelfPay2 = selfPay2.reduce((a, r) => a + (Number(r.pay_fee) || 0), 0);
+      const diffCount = items2.filter((r) => r.is_diff).length;
+      const guess = guessRocMonthFromFilename(fR.name);
+      analyzed = { items: items2, selfPay: selfPay2, totalCare: totalCare2, totalRenbao: totalRenbao2, totalSelfPay: totalSelfPay2, fileNames: { care: [fB.name, fSC.name], renbao: fR.name } };
+      $('#rcPreview').innerHTML = `<div class="card small" style="margin-top:8px">
+        照管共 ${careB.total + careSC.total} 筆（略過 ${careB.skipped + careSC.skipped}）；仁寶共 ${renbao.total} 筆（略過 ${renbao.skipped}）。
+        比對出 ${items2.length} 組（補助），其中 ${diffCount} 組有差異；自費 ${selfPay2.length} 組。
+        ${guess ? `從檔名偵測到月份：民國 ${guess.y} 年 ${guess.m} 月（已更新上方年月選單，送出前請確認）。` : '從檔名偵測不到月份，請確認上方年月選單是否正確。'}
+      </div>`;
+      if (guess) {
+        if ($('#rcYear').querySelector(`option[value="${guess.y}"]`)) $('#rcYear').value = String(guess.y);
+        if ($('#rcMonth').querySelector(`option[value="${guess.m}"]`)) $('#rcMonth').value = String(guess.m);
+      }
+      $('#rcSave').hidden = false;
+    } catch (e) { er.textContent = e.message; er.hidden = false; }
+    finally { btn.disabled = false; }
+  };
+  $('#rcSave').onclick = async () => {
+    if (!analyzed) return;
+    const btn = $('#rcSave'); btn.disabled = true;
+    const targetY = Number($('#rcYear').value), targetM = Number($('#rcMonth').value);
+    if (!await confirmBox(`確認將比對結果儲存為民國 ${targetY} 年 ${targetM} 月？如果這個月已有資料會被覆蓋。`)) { btn.disabled = false; return; }
+    try {
+      await saveReconciliation(targetY, targetM, {
+        items: analyzed.items, selfPay: analyzed.selfPay,
+        totals: { care: analyzed.totalCare, renbao: analyzed.totalRenbao, selfPay: analyzed.totalSelfPay },
+        fileNames: analyzed.fileNames,
+      });
+      toast('已儲存');
+      reconState = { year: targetY, month: targetM };
+      drawReconciliation(box);
+    } catch (e) { toast(e.message, true); btn.disabled = false; }
+  };
 }
 
 /* ================= 個案比對（RK 匯入） ================= */
