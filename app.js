@@ -427,7 +427,7 @@ async function render() {
     else if ((m = h.match(/^#\/cgsup\/(\d+)$/)) && canSeePage('cgsup')) await viewCgSupervisionDetail(Number(m[1]));
     else if (h === '#/cases' && canSeePage('cases')) await viewCases();
     else if (h === '#/report' && canSeePage('report')) await viewReport();
-    else if ((m = h.match(/^#\/stats(?:\/(overview|monthly|reconciliation))?$/)) && canSeePage('stats')) await viewStats(m[1]);
+    else if ((m = h.match(/^#\/stats(?:\/(overview|monthly|reconciliation|edu_credit))?$/)) && canSeePage('stats')) await viewStats(m[1]);
     else if (h === '#/reports' && canSeePage('reports')) await viewReportCenter();
     else if (h === '#/admin/rotation' && isAdmin()) await viewRotationAdmin();
     else if ((m = h.match(/^#\/admin(?:\/(\w+))?$/)) && canSeePage('admin')) await viewAdmin(m[1] || 'units');
@@ -1482,7 +1482,7 @@ function download(name, lines) {
 
 /* ================= 統計 ================= */
 // 跟導覽列「統計」下拉選單共用同一份分頁設定，兩邊永遠一致（比照 ADMIN_GROUPS）。
-const STATS_TABS = [['overview', '派案統計'], ['monthly', '每月個案數統計'], ['reconciliation', '核銷比對']];
+const STATS_TABS = [['overview', '派案統計'], ['monthly', '每月個案數統計'], ['reconciliation', '核銷比對'], ['edu_credit', '教育訓練積分稽核']];
 const statState = { year: new Date().getFullYear() - 1911, region: '全部', sub: 'overview' };
 async function viewStats(sub) {
   if (sub) statState.sub = sub;
@@ -1494,6 +1494,7 @@ async function viewStats(sub) {
   const box = $('#stats-body');
   if (statState.sub === 'monthly') await drawMonthlyCaseStats(box);
   else if (statState.sub === 'reconciliation') await drawReconciliation(box);
+  else if (statState.sub === 'edu_credit') await drawEduCredit(box);
   else await drawStatsOverview(box);
 }
 
@@ -2000,6 +2001,259 @@ async function drawReconciliation(box) {
       toast('已儲存');
       reconState = { year: targetY, month: targetM };
       drawReconciliation(box);
+    } catch (e) { toast(e.message, true); btn.disabled = false; }
+  };
+}
+
+/* ================= 教育訓練積分稽核 =================
+   核心稽核規則（120 點／24~36 點／核心四項合計≥10／原民多元各年次／網路積分上限80）
+   不是由本系統另外重新推算，而是直接匯入使用者既有、已經照這整套規則算好的
+   「積分統計追蹤表.xlsx」（積分追蹤分頁，依身分證字號＋小卡效期逐人算好）——
+   避免跟使用者原本信任的工具兩邊算法兜不起來。「機構人員教育訓練積分表」
+   （政府平台匯出的逐筆課程紀錄）則是選填，只用來額外抓「認可狀態＝不符合」
+   的紀錄疊加警示。 */
+function eduNum(v) { const n = Number(String(v ?? '').trim()); return Number.isFinite(n) ? n : 0; }
+// 60 分鐘＝1.2 積分 → 1 積分＝50 分鐘；積分換算時數只是額外顯示用，不影響稽核本身。
+function creditsToHours(c) { return Math.round((eduNum(c) * 50 / 60) * 100) / 100; }
+// 小卡效期起/迄在來源檔案裡西元年、民國年混用（新進人員是民國年），年份<1000視為民國年。
+function parseFlexDate(s) {
+  const m = String(s ?? '').trim().match(/^(\d{2,4})\/(\d{1,2})\/(\d{1,2})/);
+  if (!m) return null;
+  let y = Number(m[1]);
+  if (y < 1000) y += 1911;
+  return `${y}-${String(Number(m[2])).padStart(2, '0')}-${String(Number(m[3])).padStart(2, '0')}`;
+}
+async function parseEduTrackerFile(file) {
+  const XLSX = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs');
+  const buf = await file.arrayBuffer();
+  const wb = XLSX.read(buf, { type: 'array', cellDates: true });
+  const ws = wb.Sheets[wb.SheetNames.includes('積分追蹤') ? '積分追蹤' : wb.SheetNames[0]];
+  const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '' });
+  const idx = indexHeaders(aoa[0]);
+  const need = ['姓名', '身分證字號', '小卡效期起', '小卡效期迄', '距到期', '總積分(登錄)', '採計總積分', '總積分檢核(120)',
+    '專業課程', '專業品質', '專業倫理', '專業法規', '品質+倫理+法規檢核(≥24,>36以36計)',
+    '消防安全', '緊急應變', '感染管制', '性別敏感度', '核心四項檢核(各≥1堂,合計≥10)',
+    '舊制文化合計(≤113/6/2)', '舊制文化檢核(≥2)', '原民合計', '多元合計', '網路積分', '剩餘可上分數', '查詢日期', '原民缺年數', '多元缺年數'];
+  const missingHeaders = need.filter((h) => idx[h] === undefined);
+  const items = [];
+  let total = 0, skipped = 0;
+  if (!missingHeaders.length) {
+    const indigBase = idx['原民合計'], diverBase = idx['多元合計'];
+    for (const row of aoa.slice(1)) {
+      if (!row || !row.some((c) => c !== undefined && c !== '' && c !== null)) continue;
+      total++;
+      const name = row[idx['姓名']], nid = row[idx['身分證字號']];
+      if (!name || !nid) { skipped++; continue; }
+      const totalRaw = eduNum(row[idx['總積分(登錄)']]);
+      const totalCounted = eduNum(row[idx['採計總積分']]);
+      items.push({
+        staff_code: row[idx['編號']] || null,
+        person_name: String(name).trim(),
+        job_types: row[idx['職類']] || null,
+        national_id: String(nid).trim(),
+        birth_date_roc: row[idx['出生日期(民國)']] || null,
+        employment_status: row[idx['在職狀態']] || null,
+        card_valid_from: parseFlexDate(row[idx['小卡效期起']]),
+        card_valid_to: parseFlexDate(row[idx['小卡效期迄']]),
+        months_to_expiry: row[idx['距到期']] || null,
+        total_credit_raw: totalRaw,
+        total_credit_counted: totalCounted,
+        total_hours: creditsToHours(totalRaw),
+        counted_hours: creditsToHours(totalCounted),
+        total_check_text: row[idx['總積分檢核(120)']] || '缺 120 點(採計 0/120)',
+        cat_professional: eduNum(row[idx['專業課程']]),
+        cat_quality: eduNum(row[idx['專業品質']]),
+        cat_ethics: eduNum(row[idx['專業倫理']]),
+        cat_regulation: eduNum(row[idx['專業法規']]),
+        qer_check_text: row[idx['品質+倫理+法規檢核(≥24,>36以36計)']] || '缺 24 點(現 0/24)',
+        topic_fire: eduNum(row[idx['消防安全']]),
+        topic_emergency: eduNum(row[idx['緊急應變']]),
+        topic_infection: eduNum(row[idx['感染管制']]),
+        topic_gender: eduNum(row[idx['性別敏感度']]),
+        core4_check_text: row[idx['核心四項檢核(各≥1堂,合計≥10)']] || '缺:消防安全 緊急應變 感染管制 性別敏感度 合計缺 10 點(現 0/10)',
+        old_culture_total: eduNum(row[idx['舊制文化合計(≤113/6/2)']]),
+        old_culture_check_text: row[idx['舊制文化檢核(≥2)']] || null,
+        indigenous_total: eduNum(row[indigBase]),
+        indigenous_years: [1, 2, 3, 4, 5, 6].map((n) => row[indigBase + n] || '0次'),
+        indigenous_note: row[indigBase + 7] || null,
+        indigenous_missing_years: eduNum(row[idx['原民缺年數']]),
+        diversity_total: eduNum(row[diverBase]),
+        diversity_years: [1, 2, 3, 4, 5, 6].map((n) => row[diverBase + n] || '0次'),
+        diversity_note: row[diverBase + 7] || null,
+        diversity_missing_years: eduNum(row[idx['多元缺年數']]),
+        online_credit: eduNum(row[idx['網路積分']]),
+        online_remaining: eduNum(row[idx['剩餘可上分數']]),
+        as_of_date: row[idx['查詢日期']] || null,
+      });
+    }
+  }
+  return { items, total, skipped, missingHeaders };
+}
+async function parseEduCourseLogFile(file) {
+  const XLSX = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs');
+  const buf = await file.arrayBuffer();
+  const wb = XLSX.read(buf, { type: 'array', cellDates: true });
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '' });
+  const idx = indexHeaders(aoa[2]);
+  const need = ['人員姓名', '身分證字號/統一證號', '課程日期', '課程名稱', '課程屬性', '積分', '認可狀態'];
+  const missingHeaders = need.filter((h) => idx[h] === undefined);
+  const nonconformByNid = new Map();
+  let total = 0, skipped = 0;
+  if (!missingHeaders.length) {
+    for (const row of aoa.slice(3)) {
+      if (!row || !row.some((c) => c !== undefined && c !== '' && c !== null)) continue;
+      total++;
+      const nid = row[idx['身分證字號/統一證號']];
+      if (!nid) { skipped++; continue; }
+      const status = row[idx['認可狀態']];
+      if (String(status || '').trim() === '符合') continue;
+      const key = String(nid).trim();
+      const list = nonconformByNid.get(key) || [];
+      list.push({ course_name: row[idx['課程名稱']] || '', course_date: row[idx['課程日期']] || '', category: row[idx['課程屬性']] || '', credit: eduNum(row[idx['積分']]), status: status || '' });
+      nonconformByNid.set(key, list);
+    }
+  }
+  return { nonconformByNid, total, skipped, missingHeaders };
+}
+// 大部分人 6 年效期才剛開始沒多久，中途積分還沒到 120 本來就是正常進度，不是稽核沒過，
+// 所以「缺」字不能直接等於警示——只有已到期，或距到期 12 個月內積分缺口還沒補齊，才算
+// 真正需要處理，避免 9 成在職人員被誤標成異常。
+function monthsToExpiryNum(s) {
+  if (/⚠/.test(s || '')) return -1;
+  const m = String(s || '').match(/(\d+)\s*個月/);
+  return m ? Number(m[1]) : Infinity;
+}
+const EDU_EXPIRY_WARN_MONTHS = 12;
+function buildEduCreditItems(trackerItems, nonconformByNid) {
+  return trackerItems.map((it) => {
+    const nc = nonconformByNid.get(it.national_id) || [];
+    const hasGap = [it.total_check_text, it.qer_check_text, it.core4_check_text].some((t) => /缺/.test(t || ''));
+    const monthsLeft = monthsToExpiryNum(it.months_to_expiry);
+    const expired = monthsLeft < 0;
+    const expiringSoonWithGap = !expired && monthsLeft <= EDU_EXPIRY_WARN_MONTHS && hasGap;
+    return { ...it, nonconform_count: nc.length, nonconform_courses: nc, audit_fail: Boolean(expired || expiringSoonWithGap || nc.length > 0) };
+  });
+}
+// 整批覆蓋：edu_credit_items 沒有自然的期間 key（它是「目前在職名單的最新一份稽核結果」，
+// 不是逐月累積），所以每次重新上傳都整批刪掉重寫；edu_credit_runs 則是附加記錄、永久保留，
+// 用來回答「這份名單最後是誰、什麼時候更新的」。
+async function saveEduCredit(items, fileNames) {
+  const run = await db.insert('edu_credit_runs', {
+    tracker_file_name: fileNames.tracker, course_log_file_name: fileNames.courseLog || null,
+    employee_count: items.length, audit_fail_count: items.filter((it) => it.audit_fail).length,
+    nonconform_count: items.reduce((a, it) => a + it.nonconform_count, 0), uploaded_by_staff_id: me.id,
+  });
+  await rest('DELETE', 'edu_credit_items', { params: { id: 'not.is.null' } });
+  if (items.length) await db.insertMany('edu_credit_items', items.map((it) => ({ ...it, run_id: run.id })));
+  return run;
+}
+async function exportEduCredit(items) {
+  const XLSX = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs');
+  const mainRows = [
+    ['姓名', '職類', '身分證字號', '小卡效期起', '小卡效期迄', '距到期', '總積分(登錄)', '換算時數', '採計總積分', '總積分檢核(120)',
+      '專業課程', '專業品質', '專業倫理', '專業法規', '品質+倫理+法規檢核', '消防安全', '緊急應變', '感染管制', '性別敏感度', '核心四項檢核',
+      '原民合計', '原民缺年數', '多元合計', '多元缺年數', '網路積分', '剩餘可上分數', '不符合次數', '查詢日期', '稽核結果'],
+    ...items.map((r) => [r.person_name, r.job_types, r.national_id, r.card_valid_from, r.card_valid_to, r.months_to_expiry,
+      r.total_credit_raw, r.total_hours, r.total_credit_counted, r.total_check_text,
+      r.cat_professional, r.cat_quality, r.cat_ethics, r.cat_regulation, r.qer_check_text,
+      r.topic_fire, r.topic_emergency, r.topic_infection, r.topic_gender, r.core4_check_text,
+      r.indigenous_total, r.indigenous_missing_years, r.diversity_total, r.diversity_missing_years,
+      r.online_credit, r.online_remaining, r.nonconform_count, r.as_of_date, r.audit_fail ? '未通過' : '通過']),
+  ];
+  const ncRows = [
+    ['姓名', '身分證字號', '課程名稱', '課程日期', '課程屬性', '積分', '認可狀態'],
+    ...items.flatMap((r) => (r.nonconform_courses || []).map((c) => [r.person_name, r.national_id, c.course_name, c.course_date, c.category, c.credit, c.status])),
+  ];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(mainRows), '積分稽核');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(ncRows), '不符合明細');
+  XLSX.writeFile(wb, `教育訓練積分稽核_${new Date().toISOString().slice(0, 10)}.xlsx`);
+}
+async function drawEduCredit(box) {
+  const canEdit = isDirector();
+  let runInfo, items;
+  try {
+    const runRows = await db.all('edu_credit_runs', { order: 'id.desc' });
+    runInfo = runRows[0] || null;
+    items = runInfo ? await db.all('edu_credit_items', { run_id: `eq.${runInfo.id}`, order: 'person_name' }) : [];
+    items = items.slice().sort((a, b) => (Number(b.audit_fail) - Number(a.audit_fail)));
+  } catch (e) { box.innerHTML = `<div class="card"><p class="err-text">${esc(e.message)}</p></div>`; return; }
+  box.innerHTML = `
+  <div class="filters" style="margin-bottom:16px">
+    ${items.length ? '<button type="button" class="btn" id="ecExport">匯出下載</button>' : ''}
+  </div>
+  ${canEdit ? `<div class="card stack" style="margin-bottom:16px">
+    <h2 style="margin:0">上傳稽核名單</h2>
+    <p class="small muted" style="margin:0">「積分統計追蹤表.xlsx」（積分追蹤分頁）為必填，已經依 120 點規則算好每人的稽核結果，沒有積分的人也會列出顯示 0；「機構人員教育訓練積分表」為選填，只用來額外抓認可狀態「不符合」的紀錄做警示。重新上傳會整批覆蓋目前的名單。</p>
+    <label class="f">積分統計追蹤表.xlsx<input type="file" id="ecTracker" accept=".xlsx,.xls"></label>
+    <label class="f">機構人員教育訓練積分表（選填）<input type="file" id="ecCourseLog" accept=".xlsx,.xls"></label>
+    <p class="err-text" id="ecErr" hidden></p>
+    <div id="ecPreview"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button type="button" class="btn" id="ecAnalyze">分析比對</button>
+      <button type="button" class="btn primary" id="ecSave" hidden>確認儲存</button>
+    </div>
+  </div>` : ''}
+  ${runInfo ? `<p class="small muted">最後更新時間：${fmtTime(runInfo.uploaded_at)}${runInfo.uploaded_by_staff_id ? `（${esc(L.staffById[runInfo.uploaded_by_staff_id]?.name || '')}）` : ''}，共 ${runInfo.employee_count} 人，${runInfo.audit_fail_count} 人未通過稽核${runInfo.nonconform_count ? `，${runInfo.nonconform_count} 筆不符合紀錄` : ''}。</p>` : ''}
+  <div class="card">
+    <h2 style="margin:0 0 10px">教育訓練積分稽核（120 點規則）</h2>
+    <div class="tbox"><table class="t"><thead><tr>
+      <th>姓名</th><th>職類</th><th>小卡效期</th><th>距到期</th>
+      <th class="num">總積分(時數)</th><th>總積分檢核</th><th>品質+倫理+法規檢核</th><th>核心四項檢核</th>
+      <th class="num">原民缺年</th><th class="num">多元缺年</th><th class="num">網路積分/剩餘</th><th class="num">不符合</th><th>查詢日期</th>
+    </tr></thead>
+    <tbody>${items.map((r) => `<tr${r.audit_fail ? ' style="background:var(--bad-bg)"' : ''}>
+      <td class="nowrap">${esc(r.person_name)}</td><td class="nowrap">${esc(r.job_types || '')}</td>
+      <td class="nowrap">${esc(r.card_valid_from || '')}~${esc(r.card_valid_to || '')}</td>
+      <td class="nowrap">${esc(r.months_to_expiry || '')}</td>
+      <td class="num">${r.total_credit_raw}（${r.total_hours} 時）</td>
+      <td>${esc(r.total_check_text || '')}</td><td>${esc(r.qer_check_text || '')}</td><td>${esc(r.core4_check_text || '')}</td>
+      <td class="num">${r.indigenous_missing_years}</td><td class="num">${r.diversity_missing_years}</td>
+      <td class="num">${r.online_credit}/${r.online_remaining}</td>
+      <td class="num">${r.nonconform_count ? `<strong style="color:var(--bad)">${r.nonconform_count}</strong>` : '0'}</td>
+      <td class="nowrap">${esc(r.as_of_date || '')}</td>
+    </tr>`).join('') || '<tr><td colspan="13" class="empty">還沒有上傳稽核名單。</td></tr>'}</tbody>
+    </table></div>
+  </div>`;
+  $('#ecExport')?.addEventListener('click', () => exportEduCredit(items));
+  if (!canEdit) return;
+
+  let analyzed = null;
+  $('#ecAnalyze').onclick = async () => {
+    const er = $('#ecErr'); er.hidden = true; $('#ecSave').hidden = true;
+    const fTracker = $('#ecTracker').files[0], fLog = $('#ecCourseLog').files[0];
+    if (!fTracker) { er.textContent = '請選擇積分統計追蹤表.xlsx'; er.hidden = false; return; }
+    const btn = $('#ecAnalyze'); btn.disabled = true;
+    try {
+      const tracker = await parseEduTrackerFile(fTracker);
+      if (tracker.missingHeaders.length) { er.textContent = `找不到欄位：${tracker.missingHeaders.join('、')}，請確認匯出格式是否正確`; er.hidden = false; return; }
+      let nonconform = { nonconformByNid: new Map(), total: 0, skipped: 0, missingHeaders: [] };
+      if (fLog) {
+        nonconform = await parseEduCourseLogFile(fLog);
+        if (nonconform.missingHeaders.length) { er.textContent = `找不到欄位：${nonconform.missingHeaders.join('、')}，請確認匯出格式是否正確`; er.hidden = false; return; }
+      }
+      const items2 = buildEduCreditItems(tracker.items, nonconform.nonconformByNid);
+      const failCount = items2.filter((it) => it.audit_fail).length;
+      const ncCount = items2.reduce((a, it) => a + it.nonconform_count, 0);
+      analyzed = { items: items2, fileNames: { tracker: fTracker.name, courseLog: fLog ? fLog.name : null } };
+      $('#ecPreview').innerHTML = `<div class="card small" style="margin-top:8px">
+        共 ${items2.length} 人（略過 ${tracker.skipped} 筆缺姓名/身分證字號的列）。
+        其中 <strong style="color:var(--bad)">${failCount}</strong> 人未通過稽核。
+        ${fLog ? `課程紀錄共 ${nonconform.total} 筆（略過 ${nonconform.skipped}），抓到 ${ncCount} 筆不符合紀錄。` : '（本次未上傳課程紀錄表，不會有不符合警示。）'}
+      </div>`;
+      $('#ecSave').hidden = false;
+    } catch (e) { er.textContent = e.message; er.hidden = false; }
+    finally { btn.disabled = false; }
+  };
+  $('#ecSave').onclick = async () => {
+    if (!analyzed) return;
+    const btn = $('#ecSave'); btn.disabled = true;
+    if (!await confirmBox(`確認將這份稽核名單儲存？會覆蓋目前系統上的名單。`)) { btn.disabled = false; return; }
+    try {
+      await saveEduCredit(analyzed.items, analyzed.fileNames);
+      toast('已儲存');
+      drawEduCredit(box);
     } catch (e) { toast(e.message, true); btn.disabled = false; }
   };
 }
