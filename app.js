@@ -2324,18 +2324,24 @@ async function exportEduCredit(items) {
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(ncRows), '不符合明細');
   XLSX.writeFile(wb, `教育訓練積分稽核_${new Date().toISOString().slice(0, 10)}.xlsx`);
 }
+const eduCreditState = { q: '' };
 async function drawEduCredit(box) {
   const canEdit = isDirector();
-  let runInfo, items;
+  let runInfo, allItems;
   try {
     const runRows = await db.all('edu_credit_runs', { order: 'id.desc' });
     runInfo = runRows[0] || null;
-    items = runInfo ? await db.all('edu_credit_items', { run_id: `eq.${runInfo.id}`, order: 'person_name' }) : [];
-    items = items.slice().sort((a, b) => (Number(b.audit_fail) - Number(a.audit_fail)));
+    allItems = runInfo ? await db.all('edu_credit_items', { run_id: `eq.${runInfo.id}`, order: 'person_name' }) : [];
+    allItems = allItems.slice().sort((a, b) => (Number(b.audit_fail) - Number(a.audit_fail)));
   } catch (e) { box.innerHTML = `<div class="card"><p class="err-text">${esc(e.message)}</p></div>`; return; }
+  render();
+  function render() {
+  const q = eduCreditState.q.trim().toLowerCase();
+  const items = !q ? allItems : allItems.filter((r) => (r.person_name || '').toLowerCase().includes(q) || (r.staff_code || '').toLowerCase().includes(q));
   box.innerHTML = `
   <div class="filters" style="margin-bottom:16px">
-    ${items.length ? '<button type="button" class="btn" id="ecExport">匯出下載</button>' : ''}
+    <input type="search" class="grow" id="ecQ" placeholder="搜尋員編、姓名" value="${esc(eduCreditState.q)}" aria-label="搜尋">
+    ${allItems.length ? '<button type="button" class="btn" id="ecExport">匯出下載</button>' : ''}
   </div>
   ${canEdit ? `<div class="card stack" style="margin-bottom:16px">
     <h2 style="margin:0">上傳稽核名單</h2>
@@ -2380,9 +2386,10 @@ async function drawEduCredit(box) {
       <td class="num">${r.online_credit}/${r.online_remaining}</td>
       <td class="num">${r.nonconform_count ? `<strong style="color:var(--bad)">${r.nonconform_count}</strong>` : '0'}</td>
       <td class="nowrap">${esc(r.as_of_date || '')}</td>
-    </tr>`).join('') || '<tr><td colspan="13" class="empty">還沒有上傳稽核名單。</td></tr>'}</tbody>
+    </tr>`).join('') || `<tr><td colspan="13" class="empty">${allItems.length ? '沒有符合條件的人員。' : '還沒有上傳稽核名單。'}</td></tr>`}</tbody>
     </table></div>
   </div>`;
+  $('#ecQ').oninput = (e) => { eduCreditState.q = e.target.value; render(); };
   $('#ecExport')?.addEventListener('click', () => exportEduCredit(items));
   if (!canEdit) return;
 
@@ -2460,6 +2467,7 @@ async function drawEduCredit(box) {
       drawEduCredit(box);
     } catch (e) { toast(e.message, true); btn.disabled = false; }
   };
+  }
 }
 
 /* ================= 個案比對（RK 匯入） ================= */
