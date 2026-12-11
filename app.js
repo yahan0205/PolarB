@@ -2125,6 +2125,31 @@ function monthsToExpiryNum(s) {
   return m ? Number(m[1]) : Infinity;
 }
 const EDU_EXPIRY_WARN_MONTHS = 12;
+// 「管理 → 居服員」改小卡效期起/迄時，同步寫回這個人在教育訓練積分稽核的紀錄
+// （用員編 code=staff_code 對應），距到期文字跟稽核結果都要一起重算，不然會跟
+// 畫面上的小卡效期兜不起來。
+function formatMonthsToExpiry(cardValidTo) {
+  if (!cardValidTo) return null;
+  const to = new Date(`${cardValidTo}T00:00:00`);
+  const now = new Date();
+  if (to < now) return '⚠ 已到期';
+  let months = (to.getFullYear() - now.getFullYear()) * 12 + (to.getMonth() - now.getMonth());
+  if (to.getDate() < now.getDate()) months -= 1;
+  return `${Math.max(months, 0)} 個月`;
+}
+async function syncEduCreditCardDates(code, cardFrom, cardTo) {
+  if (!code) return;
+  const rows = await db.all('edu_credit_items', { staff_code: `eq.${code}` });
+  const item = rows[0];
+  if (!item) return;
+  const monthsToExpiry = formatMonthsToExpiry(cardTo);
+  const monthsLeft = monthsToExpiryNum(monthsToExpiry);
+  const hasGap = [item.total_check_text, item.qer_check_text, item.core4_check_text].some((t) => /缺/.test(t || ''));
+  const expired = monthsLeft < 0;
+  const expiringSoonWithGap = !expired && monthsLeft <= EDU_EXPIRY_WARN_MONTHS && hasGap;
+  const audit_fail = Boolean(expired || expiringSoonWithGap || item.nonconform_count > 0);
+  await db.update('edu_credit_items', item.id, { card_valid_from: cardFrom, card_valid_to: cardTo, months_to_expiry: monthsToExpiry, audit_fail });
+}
 function buildEduCreditItems(trackerItems, nonconformByNid) {
   return trackerItems.map((it) => {
     const nc = nonconformByNid.get(it.national_id) || [];
@@ -3692,10 +3717,10 @@ async function viewAdmin(tab) {
   const codeTh = (w) => `<th id="th-admincode" style="width:${w};cursor:pointer;user-select:none" title="點擊排序">員編 <span class="small muted">${adminCodeSortDir[tab] === 'asc' ? '▲' : '▼'}</span></th>`;
   const head = isOpt ? '<th>名稱</th><th style="width:110px">排序</th>'
     : tab === 'sc' ? '<th style="width:110px">代碼</th><th>名稱</th><th style="width:110px">排序</th>'
-      : tab === 'cg' ? `${codeTh('130px')}<th>姓名</th><th style="width:130px">區域</th><th style="width:130px">到職日</th><th style="width:130px">離職日</th><th style="width:140px">主責居督</th>` : `${codeTh('130px')}<th>姓名</th><th style="width:130px">區域</th><th style="width:130px">角色</th><th>登入帳號</th>`;
+      : tab === 'cg' ? `${codeTh('130px')}<th>姓名</th><th style="width:130px">區域</th><th style="width:130px">到職日</th><th style="width:130px">離職日</th><th style="width:140px">主責居督</th><th style="width:130px">小卡效期起</th><th style="width:130px">小卡效期迄</th>` : `${codeTh('130px')}<th>姓名</th><th style="width:130px">區域</th><th style="width:130px">角色</th><th>登入帳號</th>`;
   const cells = (r) => isOpt ? `<td><input type="text" name="name" value="${esc(r.name)}" aria-label="名稱"></td><td><input type="number" name="sort" value="${r.sort}" aria-label="排序"></td>`
     : tab === 'sc' ? `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="代碼"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="名稱"></td><td><input type="number" name="sort" value="${r.sort}" aria-label="排序"></td>`
-      : tab === 'cg' ? `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名"></td><td>${regionSel('region', r.region)}</td><td><input type="date" name="hire_date" value="${esc(r.hire_date || '')}" aria-label="到職日"></td><td><input type="date" name="resign_date" value="${esc(r.resign_date || '')}" aria-label="離職日"></td><td>${leadSupSel(r.lead_supervisor_staff_id)}</td>`
+      : tab === 'cg' ? `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名"></td><td>${regionSel('region', r.region)}</td><td><input type="date" name="hire_date" value="${esc(r.hire_date || '')}" aria-label="到職日"></td><td><input type="date" name="resign_date" value="${esc(r.resign_date || '')}" aria-label="離職日"></td><td>${leadSupSel(r.lead_supervisor_staff_id)}</td><td><input type="date" name="card_valid_from" value="${esc(r.card_valid_from || '')}" aria-label="小卡效期起"></td><td><input type="date" name="card_valid_to" value="${esc(r.card_valid_to || '')}" aria-label="小卡效期迄"></td>`
         : `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名"></td><td>${regionSel('region', r.region)}</td><td>${roleSel(r.role)}</td><td class="small">${
             r.user_id
               ? `已連結${isDirector() ? ` <button type="button" class="link" data-acct="reset" data-id="${r.id}">重設密碼</button>` : ''}${isAdmin() ? ` <button type="button" class="link" style="color:var(--bad)" data-acct="delete" data-id="${r.id}">刪除帳號</button>` : ''}`
@@ -3738,6 +3763,7 @@ async function viewAdmin(tab) {
       b.code = $('[name=code]', tr).value.trim() || null; b.region = $('[name=region]', tr).value || null;
       b.hire_date = $('[name=hire_date]', tr).value || null; b.resign_date = $('[name=resign_date]', tr).value || null;
       b.lead_supervisor_staff_id = Number($('[name=lead_supervisor_staff_id]', tr).value) || null;
+      b.card_valid_from = $('[name=card_valid_from]', tr).value || null; b.card_valid_to = $('[name=card_valid_to]', tr).value || null;
       // 填了離職日就自動連動停用，不用另外再去勾「啟用」——避免忘記同步兩個欄位，
       // 導致個督檢核等其他功能看到的在職狀態不一致。反過來（取消「啟用」）不會
       // 自動帶入離職日，因為停用常常是事後才補登，當下日期不一定是真正的離職日。
@@ -3757,12 +3783,20 @@ async function viewAdmin(tab) {
   $$('[data-save]').forEach((btn) => (btn.onclick = async () => {
     const tr = btn.closest('tr'); const b = read(tr);
     if (!b.name) { toast('名稱不能空白', true); return; }
-    try { await db.update(T.table, Number(tr.dataset.id), b); await loadLookups(); toast('已儲存'); render(); } catch (e) { toast(e.message, true); }
+    try {
+      await db.update(T.table, Number(tr.dataset.id), b); await loadLookups();
+      if (tab === 'cg') await syncEduCreditCardDates(b.code, b.card_valid_from, b.card_valid_to);
+      toast('已儲存'); render();
+    } catch (e) { toast(e.message, true); }
   }));
   $('[data-add]').onclick = async () => {
     const b = read($('[data-new]'));
     if (!b.name) { toast('請輸入名稱', true); return; }
-    try { await db.insert(T.table, b); await loadLookups(); toast('已新增'); render(); } catch (e) { toast(/duplicate|unique/.test(e.message) ? '這個名稱已經存在' : e.message, true); }
+    try {
+      await db.insert(T.table, b); await loadLookups();
+      if (tab === 'cg') await syncEduCreditCardDates(b.code, b.card_valid_from, b.card_valid_to);
+      toast('已新增'); render();
+    } catch (e) { toast(/duplicate|unique/.test(e.message) ? '這個名稱已經存在' : e.message, true); }
   };
   if (canDelete) $$('[data-del]').forEach((btn) => (btn.onclick = async () => {
     const tr = btn.closest('tr');
