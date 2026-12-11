@@ -2160,6 +2160,135 @@ function buildEduCreditItems(trackerItems, nonconformByNid) {
     return { ...it, nonconform_count: nc.length, nonconform_courses: nc, audit_fail: Boolean(expired || expiringSoonWithGap || nc.length > 0) };
   });
 }
+
+/* ---- 方式二：只用「機構人員教育訓練積分名冊」更新（不需要追蹤表）----
+   積分統計追蹤表只在第一次建檔時用過一次，之後使用者只會定期提供政府平台匯出的
+   原始課程紀錄。120 點／24~36 點上限／核心四項這三塊規則很明確，直接照使用者原始
+   文字說明在這裡重新計算；原民、多元文化則依使用者決定「效期內累計 6+6 點、不分
+   年度」，不重現追蹤表逐年檢查的那套（那套新舊制切換規則無法只從原始名冊安全重建）。
+   6 年效期一律採用「管理 → 居服員」裡維護的小卡效期起/迄，不是從名冊裡的日期反推。
+   120 點、24~36 點上限、網路課程 80 點上限這三個公式是直接拿這次匯入時的真實資料
+   （97 人）反向驗證過的：total_credit_counted = total_credit_raw
+   - max(0, 品質+倫理+法規-36) - max(0, 網路課程積分-80)，97 筆全部兜得起來，沒有例外。 */
+const EDU_TOPIC_KEYS = { 消防安全: 'topic_fire', 緊急應變: 'topic_emergency', 感染管制: 'topic_infection', 性別敏感度: 'topic_gender' };
+// 政府平台匯出的「機構人員教育訓練積分名冊」每次只涵蓋某一段期間（實測一次只有當年度
+// 的課程），不是逐人完整 6 年歷史，所以這裡回傳的是「這次上傳檔案裡的課程清單」（flat
+// 陣列，附 course_date_raw 當去重鍵），不是某個人的最終結果；真正的 6 年累積要靠
+// edu_credit_courses 這張表持續 upsert 疊加，見 upsertEduCourseRows/fetchEduCourseMap。
+async function parseEduCourseLogFull(file) {
+  const XLSX = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs');
+  const buf = await file.arrayBuffer();
+  const wb = XLSX.read(buf, { type: 'array', cellDates: true });
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '' });
+  const idx = indexHeaders(aoa[2]);
+  const need = ['人員姓名', '身分證字號/統一證號', '課程日期', '課程名稱', '實施方式', '課程屬性', '課程類別', '積分', '認可狀態'];
+  const missingHeaders = need.filter((h) => idx[h] === undefined);
+  const rows = [];
+  let total = 0, skipped = 0;
+  if (!missingHeaders.length) {
+    for (const row of aoa.slice(3)) {
+      if (!row || !row.some((c) => c !== undefined && c !== '' && c !== null)) continue;
+      total++;
+      const name = row[idx['人員姓名']], nid = row[idx['身分證字號/統一證號']];
+      const dateRaw = row[idx['課程日期']];
+      const courseName = row[idx['課程名稱']];
+      const credit = row[idx['積分']];
+      if (!nid || !courseName || !isNum(credit)) { skipped++; continue; }
+      rows.push({
+        national_id: String(nid).trim(), person_name: name || '',
+        course_date_raw: String(dateRaw || '').trim(), course_date: parseFlexDate(dateRaw), course_name: String(courseName).trim(),
+        implement_mode: row[idx['實施方式']] || '', attribute: row[idx['課程屬性']] || '', category: row[idx['課程類別']] || '',
+        credit: eduNum(credit), status: row[idx['認可狀態']] || '',
+      });
+    }
+  }
+  return { rows, total, skipped, missingHeaders };
+}
+async function upsertEduCourseRows(rows) {
+  if (rows.length) await db.upsertMany('edu_credit_courses', rows, 'national_id,course_date_raw,course_name');
+}
+async function fetchEduCourseMap() {
+  const rows = await db.all('edu_credit_courses', {});
+  const byNid = new Map();
+  for (const r of rows) { const list = byNid.get(r.national_id) || []; list.push(r); byNid.set(r.national_id, list); }
+  return byNid;
+}
+// 預覽用：不寫資料庫，把這次上傳的課程疊加到既有累積課程上面（同一門課同一人同一時段
+// 重複上傳會覆蓋成新值，不會算兩次），算出「如果現在存檔」會是什麼結果。
+function mergeEduCourseMap(existingByNid, newRows) {
+  const merged = new Map();
+  for (const [nid, list] of existingByNid) merged.set(nid, new Map(list.map((c) => [`${c.course_date_raw}||${c.course_name}`, c])));
+  for (const row of newRows) {
+    if (!merged.has(row.national_id)) merged.set(row.national_id, new Map());
+    merged.get(row.national_id).set(`${row.course_date_raw}||${row.course_name}`, row);
+  }
+  const out = new Map();
+  for (const [nid, map] of merged) out.set(nid, [...map.values()]);
+  return out;
+}
+function computeEduItemFromLog(caregiver, courses) {
+  const { card_valid_from: cardFrom, card_valid_to: cardTo } = caregiver;
+  const inWindow = courses.filter((c) => c.course_date && (!cardFrom || c.course_date >= cardFrom) && (!cardTo || c.course_date <= cardTo));
+  const nonconform = inWindow.filter((c) => String(c.status).trim() !== '符合');
+  const sumBy = (pred) => inWindow.filter(pred).reduce((a, c) => a + c.credit, 0);
+  const cat_professional = sumBy((c) => c.attribute === '專業課程');
+  const cat_quality = sumBy((c) => c.attribute === '專業品質');
+  const cat_ethics = sumBy((c) => c.attribute === '專業倫理');
+  const cat_regulation = sumBy((c) => c.attribute === '專業法規');
+  const topics = { topic_fire: 0, topic_emergency: 0, topic_infection: 0, topic_gender: 0 };
+  for (const [zh, key] of Object.entries(EDU_TOPIC_KEYS)) topics[key] = sumBy((c) => c.category === zh);
+  const indigenous_total = round2(sumBy((c) => c.category === '原住民族文化敏感度及能力'));
+  const diversity_total = round2(sumBy((c) => c.category === '多元族群文化敏感度及能力'));
+  const online_raw = round2(sumBy((c) => c.implement_mode.includes('網路課程')));
+  const total_raw = round2(inWindow.reduce((a, c) => a + c.credit, 0));
+  const qer_raw = round2(cat_quality + cat_ethics + cat_regulation);
+  const qer_overage = Math.max(0, round2(qer_raw - 36));
+  const online_overage = Math.max(0, round2(online_raw - 80));
+  const total_counted = round2(total_raw - qer_overage - online_overage);
+  const total_check_text = total_counted >= 120 ? `已達標(採計 ${total_counted}/120)` : `缺 ${round2(120 - total_counted)} 點(採計 ${total_counted}/120)`;
+  const qer_check_text = qer_raw > 36 ? `已達標(36/24;超出 ${round2(qer_raw - 36)} 點不採計)`
+    : qer_raw >= 24 ? `已達標(${qer_raw}/24)` : `缺 ${round2(24 - qer_raw)} 點(現 ${qer_raw}/24)`;
+  const topicSum = round2(topics.topic_fire + topics.topic_emergency + topics.topic_infection + topics.topic_gender);
+  const missingTopics = Object.entries(EDU_TOPIC_KEYS).filter(([, key]) => !topics[key]).map(([zh]) => zh);
+  const core4_check_text = !missingTopics.length && topicSum >= 10 ? `已達標(${topicSum}/10)`
+    : `缺:${missingTopics.join(' ')} ${topicSum < 10 ? `合計缺 ${round2(10 - topicSum)} 點(現 ${topicSum}/10)` : ''}`.trim();
+  const indigenous_missing_years = Math.max(0, round2(6 - indigenous_total));
+  const diversity_missing_years = Math.max(0, round2(6 - diversity_total));
+  return {
+    staff_code: caregiver.code, person_name: caregiver.name, job_types: null, national_id: caregiver.national_id,
+    birth_date_roc: null, employment_status: caregiver.active ? '在職' : '離職',
+    card_valid_from: cardFrom, card_valid_to: cardTo, months_to_expiry: formatMonthsToExpiry(cardTo),
+    total_credit_raw: total_raw, total_credit_counted: total_counted, total_hours: creditsToHours(total_raw), counted_hours: creditsToHours(total_counted),
+    total_check_text, cat_professional: round2(cat_professional), cat_quality: round2(cat_quality), cat_ethics: round2(cat_ethics), cat_regulation: round2(cat_regulation),
+    qer_check_text, ...topics, core4_check_text,
+    old_culture_total: 0, old_culture_check_text: null,
+    indigenous_total, indigenous_years: null, indigenous_note: null, indigenous_missing_years,
+    diversity_total, diversity_years: null, diversity_note: null, diversity_missing_years,
+    online_credit: online_raw, online_remaining: Math.max(0, round2(80 - online_raw)), as_of_date: new Date().toISOString().slice(0, 10),
+    nonconform_count: nonconform.length,
+    nonconform_courses: nonconform.map((c) => ({ course_name: c.course_name, course_date: c.course_date, category: c.attribute, credit: c.credit, status: c.status })),
+  };
+}
+function round2(n) { return Math.round(n * 100) / 100; }
+function buildEduCreditItemsFromLog(caregivers, byNid) {
+  const ready = [], needsSetup = [];
+  for (const cg of caregivers) {
+    if (!cg.active) continue;
+    if (!cg.national_id || !cg.card_valid_from || !cg.card_valid_to) { needsSetup.push(cg); continue; }
+    const courses = byNid.get(cg.national_id) || [];
+    const item = computeEduItemFromLog(cg, courses);
+    const hasGap = [item.total_check_text, item.qer_check_text, item.core4_check_text].some((t) => /缺/.test(t || ''));
+    const gapIncludingCulture = hasGap || item.indigenous_missing_years > 0 || item.diversity_missing_years > 0;
+    const monthsLeft = monthsToExpiryNum(item.months_to_expiry);
+    const expired = monthsLeft < 0;
+    const expiringSoonWithGap = !expired && monthsLeft <= EDU_EXPIRY_WARN_MONTHS && gapIncludingCulture;
+    item.audit_fail = Boolean(expired || expiringSoonWithGap || item.nonconform_count > 0);
+    ready.push(item);
+  }
+  return { ready, needsSetup };
+}
+
 // 整批覆蓋：edu_credit_items 沒有自然的期間 key（它是「目前在職名單的最新一份稽核結果」，
 // 不是逐月累積），所以每次重新上傳都整批刪掉重寫；edu_credit_runs 則是附加記錄、永久保留，
 // 用來回答「這份名單最後是誰、什麼時候更新的」。
@@ -2210,15 +2339,28 @@ async function drawEduCredit(box) {
   </div>
   ${canEdit ? `<div class="card stack" style="margin-bottom:16px">
     <h2 style="margin:0">上傳稽核名單</h2>
-    <p class="small muted" style="margin:0">「積分統計追蹤表.xlsx」（積分追蹤分頁）為必填，已經依 120 點規則算好每人的稽核結果，沒有積分的人也會列出顯示 0；「機構人員教育訓練積分表」為選填，只用來額外抓認可狀態「不符合」的紀錄做警示。重新上傳會整批覆蓋目前的名單。</p>
-    <label class="f">積分統計追蹤表.xlsx<input type="file" id="ecTracker" accept=".xlsx,.xls"></label>
-    <label class="f">機構人員教育訓練積分表（選填）<input type="file" id="ecCourseLog" accept=".xlsx,.xls"></label>
-    <p class="err-text" id="ecErr" hidden></p>
-    <div id="ecPreview"></div>
+    <p class="small muted" style="margin:0">政府平台每次匯出通常只有當年度的課程，不是完整 6 年歷史，所以系統會把每次上傳的課程都疊加進一份持續累積的課程紀錄（同一門課重複上傳不會算兩次），再用累積到的全部課程去算 120 點／24~36 點上限／核心四項／網路課程 80 點上限；原住民族、多元文化課程只檢查效期內累計是否各滿 6 點，不分年度。6 年效期一律用「管理 → 居服員」裡維護的小卡效期，上傳前請先確認那邊的小卡效期、身分證字號都是最新的。</p>
+    <label class="f">機構人員教育訓練積分表<input type="file" id="ecCourseLog2" accept=".xlsx,.xls"></label>
+    <p class="err-text" id="ecErr2" hidden></p>
+    <div id="ecPreview2"></div>
     <div style="display:flex;gap:8px;justify-content:flex-end">
-      <button type="button" class="btn" id="ecAnalyze">分析比對</button>
-      <button type="button" class="btn primary" id="ecSave" hidden>確認儲存</button>
+      <button type="button" class="btn" id="ecAnalyze2">分析比對</button>
+      <button type="button" class="btn primary" id="ecSave2" hidden>確認儲存</button>
     </div>
+    <details style="margin-top:4px">
+      <summary class="small muted" style="cursor:pointer">進階：改用積分統計追蹤表重新匯入（只有第一次建檔，或難得又拿到完整追蹤表時才需要）</summary>
+      <div class="stack" style="margin-top:10px">
+        <p class="small muted" style="margin:0">「積分統計追蹤表.xlsx」（積分追蹤分頁）已經依 120 點規則算好每人的稽核結果，連原民/多元逐年檢查、新舊制切換都包含在內；「機構人員教育訓練積分表」選填，只用來額外抓認可狀態「不符合」的紀錄做警示。</p>
+        <label class="f">積分統計追蹤表.xlsx<input type="file" id="ecTracker" accept=".xlsx,.xls"></label>
+        <label class="f">機構人員教育訓練積分表（選填）<input type="file" id="ecCourseLog" accept=".xlsx,.xls"></label>
+        <p class="err-text" id="ecErr" hidden></p>
+        <div id="ecPreview"></div>
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+          <button type="button" class="btn" id="ecAnalyze">分析比對</button>
+          <button type="button" class="btn primary" id="ecSave" hidden>確認儲存</button>
+        </div>
+      </div>
+    </details>
   </div>` : ''}
   ${runInfo ? `<p class="small muted">最後更新時間：${fmtTime(runInfo.uploaded_at)}${runInfo.uploaded_by_staff_id ? `（${esc(L.staffById[runInfo.uploaded_by_staff_id]?.name || '')}）` : ''}，共 ${runInfo.employee_count} 人，${runInfo.audit_fail_count} 人未通過稽核${runInfo.nonconform_count ? `，${runInfo.nonconform_count} 筆不符合紀錄` : ''}。</p>` : ''}
   <div class="card">
@@ -2226,7 +2368,7 @@ async function drawEduCredit(box) {
     <div class="tbox"><table class="t"><thead><tr>
       <th>姓名</th><th>職類</th><th>小卡效期</th><th>距到期</th>
       <th class="num">總積分(時數)</th><th>總積分檢核</th><th>品質+倫理+法規檢核</th><th>核心四項檢核</th>
-      <th class="num">原民缺年</th><th class="num">多元缺年</th><th class="num">網路積分/剩餘</th><th class="num">不符合</th><th>查詢日期</th>
+      <th class="num">原民缺口</th><th class="num">多元缺口</th><th class="num">網路積分/剩餘</th><th class="num">不符合</th><th>查詢日期</th>
     </tr></thead>
     <tbody>${items.map((r) => `<tr${r.audit_fail ? ' style="background:var(--bad-bg)"' : ''}>
       <td class="nowrap">${esc(r.person_name)}</td><td class="nowrap">${esc(r.job_types || '')}</td>
@@ -2277,6 +2419,43 @@ async function drawEduCredit(box) {
     if (!await confirmBox(`確認將這份稽核名單儲存？會覆蓋目前系統上的名單。`)) { btn.disabled = false; return; }
     try {
       await saveEduCredit(analyzed.items, analyzed.fileNames);
+      toast('已儲存');
+      drawEduCredit(box);
+    } catch (e) { toast(e.message, true); btn.disabled = false; }
+  };
+
+  let analyzed2 = null;
+  $('#ecAnalyze2').onclick = async () => {
+    const er = $('#ecErr2'); er.hidden = true; $('#ecSave2').hidden = true;
+    const fLog = $('#ecCourseLog2').files[0];
+    if (!fLog) { er.textContent = '請選擇機構人員教育訓練積分表'; er.hidden = false; return; }
+    const btn = $('#ecAnalyze2'); btn.disabled = true;
+    try {
+      const log = await parseEduCourseLogFull(fLog);
+      if (log.missingHeaders.length) { er.textContent = `找不到欄位：${log.missingHeaders.join('、')}，請確認匯出格式是否正確`; er.hidden = false; return; }
+      const [caregivers, existingByNid] = await Promise.all([db.all('caregivers', {}), fetchEduCourseMap()]);
+      const mergedByNid = mergeEduCourseMap(existingByNid, log.rows);
+      const { ready, needsSetup } = buildEduCreditItemsFromLog(caregivers, mergedByNid);
+      const failCount = ready.filter((it) => it.audit_fail).length;
+      const ncCount = ready.reduce((a, it) => a + it.nonconform_count, 0);
+      const newCourseCount = log.rows.filter((r) => !(existingByNid.get(r.national_id) || []).some((c) => c.course_date_raw === r.course_date_raw && c.course_name === r.course_name)).length;
+      analyzed2 = { items: ready, courseRows: log.rows, fileNames: { tracker: null, courseLog: fLog.name } };
+      $('#ecPreview2').innerHTML = `<div class="card small" style="margin-top:8px">
+        這次檔案共 ${log.total} 筆課程（略過 ${log.skipped} 筆缺身分證字號/課程名稱/積分的列），其中 ${newCourseCount} 筆是新的、會疊加進累積課程紀錄裡（跟已存的重複會覆蓋成這次的值，不會算兩次）。
+        在職居服員共 ${ready.length} 人算出結果，其中 <strong style="color:var(--bad)">${failCount}</strong> 人未通過稽核；${ncCount} 筆不符合紀錄。
+        ${needsSetup.length ? `<br><span style="color:var(--bad)">${needsSetup.length} 人因為「管理 → 居服員」還沒設定身分證字號或小卡效期起/迄，這次不會列入：${needsSetup.map((c) => esc(c.name)).join('、')}</span>` : ''}
+      </div>`;
+      $('#ecSave2').hidden = false;
+    } catch (e) { er.textContent = e.message; er.hidden = false; }
+    finally { btn.disabled = false; }
+  };
+  $('#ecSave2').onclick = async () => {
+    if (!analyzed2) return;
+    const btn = $('#ecSave2'); btn.disabled = true;
+    if (!await confirmBox(`確認將這次課程疊加進累積紀錄，並更新稽核名單？`)) { btn.disabled = false; return; }
+    try {
+      await upsertEduCourseRows(analyzed2.courseRows);
+      await saveEduCredit(analyzed2.items, analyzed2.fileNames);
       toast('已儲存');
       drawEduCredit(box);
     } catch (e) { toast(e.message, true); btn.disabled = false; }
@@ -3717,10 +3896,10 @@ async function viewAdmin(tab) {
   const codeTh = (w) => `<th id="th-admincode" style="width:${w};cursor:pointer;user-select:none" title="點擊排序">員編 <span class="small muted">${adminCodeSortDir[tab] === 'asc' ? '▲' : '▼'}</span></th>`;
   const head = isOpt ? '<th>名稱</th><th style="width:110px">排序</th>'
     : tab === 'sc' ? '<th style="width:110px">代碼</th><th>名稱</th><th style="width:110px">排序</th>'
-      : tab === 'cg' ? `${codeTh('130px')}<th>姓名</th><th style="width:130px">區域</th><th style="width:130px">到職日</th><th style="width:130px">離職日</th><th style="width:140px">主責居督</th><th style="width:130px">小卡效期起</th><th style="width:130px">小卡效期迄</th>` : `${codeTh('130px')}<th>姓名</th><th style="width:130px">區域</th><th style="width:130px">角色</th><th>登入帳號</th>`;
+      : tab === 'cg' ? `${codeTh('130px')}<th>姓名</th><th style="width:140px">身分證字號</th><th style="width:130px">區域</th><th style="width:130px">到職日</th><th style="width:130px">離職日</th><th style="width:140px">主責居督</th><th style="width:130px">小卡效期起</th><th style="width:130px">小卡效期迄</th>` : `${codeTh('130px')}<th>姓名</th><th style="width:130px">區域</th><th style="width:130px">角色</th><th>登入帳號</th>`;
   const cells = (r) => isOpt ? `<td><input type="text" name="name" value="${esc(r.name)}" aria-label="名稱"></td><td><input type="number" name="sort" value="${r.sort}" aria-label="排序"></td>`
     : tab === 'sc' ? `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="代碼"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="名稱"></td><td><input type="number" name="sort" value="${r.sort}" aria-label="排序"></td>`
-      : tab === 'cg' ? `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名"></td><td>${regionSel('region', r.region)}</td><td><input type="date" name="hire_date" value="${esc(r.hire_date || '')}" aria-label="到職日"></td><td><input type="date" name="resign_date" value="${esc(r.resign_date || '')}" aria-label="離職日"></td><td>${leadSupSel(r.lead_supervisor_staff_id)}</td><td><input type="date" name="card_valid_from" value="${esc(r.card_valid_from || '')}" aria-label="小卡效期起"></td><td><input type="date" name="card_valid_to" value="${esc(r.card_valid_to || '')}" aria-label="小卡效期迄"></td>`
+      : tab === 'cg' ? `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名"></td><td><input type="text" name="national_id" value="${esc(r.national_id || '')}" aria-label="身分證字號"></td><td>${regionSel('region', r.region)}</td><td><input type="date" name="hire_date" value="${esc(r.hire_date || '')}" aria-label="到職日"></td><td><input type="date" name="resign_date" value="${esc(r.resign_date || '')}" aria-label="離職日"></td><td>${leadSupSel(r.lead_supervisor_staff_id)}</td><td><input type="date" name="card_valid_from" value="${esc(r.card_valid_from || '')}" aria-label="小卡效期起"></td><td><input type="date" name="card_valid_to" value="${esc(r.card_valid_to || '')}" aria-label="小卡效期迄"></td>`
         : `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名"></td><td>${regionSel('region', r.region)}</td><td>${roleSel(r.role)}</td><td class="small">${
             r.user_id
               ? `已連結${isDirector() ? ` <button type="button" class="link" data-acct="reset" data-id="${r.id}">重設密碼</button>` : ''}${isAdmin() ? ` <button type="button" class="link" style="color:var(--bad)" data-acct="delete" data-id="${r.id}">刪除帳號</button>` : ''}`
@@ -3761,6 +3940,7 @@ async function viewAdmin(tab) {
     if (tab === 'sc') b.code = $('[name=code]', tr).value.trim() || null;
     if (tab === 'cg') {
       b.code = $('[name=code]', tr).value.trim() || null; b.region = $('[name=region]', tr).value || null;
+      b.national_id = $('[name=national_id]', tr).value.trim() || null;
       b.hire_date = $('[name=hire_date]', tr).value || null; b.resign_date = $('[name=resign_date]', tr).value || null;
       b.lead_supervisor_staff_id = Number($('[name=lead_supervisor_staff_id]', tr).value) || null;
       b.card_valid_from = $('[name=card_valid_from]', tr).value || null; b.card_valid_to = $('[name=card_valid_to]', tr).value || null;
