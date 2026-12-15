@@ -1389,8 +1389,8 @@ async function viewJudge() {
       <div class="info">
         <div style="display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 10px">
           <strong style="font-size:16px">${esc(m.caregiver_name)}</strong>
-          <span class="small" style="color:var(--ink2)">拒絕 <a href="#/i/${m.inquiry_id}">${esc(m.client_name || m.inquiry_code)}</a>（${esc(m.unit_name)} · ${esc(m.region)}）</span>
-          <span class="small muted">${fmtDate(m.contact_date)}${m.staff_name ? ` · 記錄 ${esc(m.staff_name)}` : ''} · 7 公里內：${m.within_7km === null ? '—' : m.within_7km ? '是' : '否'}</span>
+          <span class="small" style="color:var(--ink2)">拒絕 ${m.inquiry_id ? `<a href="#/i/${m.inquiry_id}">${esc(m.client_name || m.inquiry_code)}</a>` : `${esc(m.client_name || m.case_no)}`}${m.scenario && m.scenario !== '問案' ? `<span class="tag">${esc(m.scenario)}</span>` : ''}（${esc(m.unit_name)} · ${esc(m.region)}）</span>
+          <span class="small muted">${fmtDate(m.contact_date)}${m.staff_name ? ` · 記錄 ${esc(m.staff_name)}` : ''}${m.inquiry_id ? ` · 7 公里內：${m.within_7km === null ? '—' : m.within_7km ? '是' : '否'}` : ''}</span>
         </div>
         ${m.service_detail ? `<div class="mono" style="color:var(--ink2)">${esc(m.service_detail)}</div>` : ''}
         <div>${(m.reject_reason_names || []).map((x) => `<span class="tag">${esc(x)}</span>`).join('')}</div>
@@ -1442,7 +1442,7 @@ async function renderDispatchReport(box, state, redraw) {
     if (m.result === '接受') g.acc++; if (m.result === '拒絕') g.rej++; if (m.judgement === 'V') g.v++;
   }
   const groups = [...by.values()].sort((a, b) => (a.code || 'zz').localeCompare(b.code || 'zz') || a.name.localeCompare(b.name));
-  const label = (m) => `${fmtMD(m.contact_date)} ${m.unit_name}${m.client_name && !m.client_name.startsWith(m.unit_name) ? m.client_name.slice(0, 1) : ''}`;
+  const label = (m) => `${fmtMD(m.contact_date)} ${m.unit_name}${m.client_name && !m.client_name.startsWith(m.unit_name) ? m.client_name.slice(0, 1) : ''}${m.scenario && m.scenario !== '問案' ? `(${m.scenario})` : ''}`;
   const mark = (m) => m.result === '接受' ? ['ok', 'v'] : m.result === '待回覆' ? ['wait', '?'] : m.judgement === 'V' ? ['bad', 'X'] : ['gray', 'X'];
   const years = []; for (let k = new Date().getFullYear() - 1911; k >= 114; k--) years.push(k);
   box.innerHTML = `
@@ -1456,7 +1456,9 @@ async function renderDispatchReport(box, state, redraw) {
   <div class="tbox"><table class="t" style="min-width:1500px">
     <thead><tr><th>居服員</th>${Array.from({ length: 12 }, (_, i) => `<th>${i + 1} 月</th>`).join('')}<th class="num">接受</th><th class="num">拒絕</th><th class="num">拒案 V</th></tr></thead>
     <tbody>${groups.map((g) => `<tr><td class="nowrap"><strong>${esc(g.name)}</strong><div class="sub">${esc(g.code || '')}</div></td>
-      ${g.months.map((ms) => `<td style="min-width:96px">${ms.map((m) => { const [c, t] = mark(m); return `<a href="#/i/${m.inquiry_id}" class="mk ${c}" style="text-decoration:none;display:block;width:max-content" title="${esc(m.inquiry_code)}">${esc(label(m))} ${t}</a>`; }).join('')}</td>`).join('')}
+      ${g.months.map((ms) => `<td style="min-width:96px">${ms.map((m) => { const [c, t] = mark(m); const title = esc(m.inquiry_code || m.case_no || ''); return m.inquiry_id
+        ? `<a href="#/i/${m.inquiry_id}" class="mk ${c}" style="text-decoration:none;display:block;width:max-content" title="${title}">${esc(label(m))} ${t}</a>`
+        : `<span class="mk ${c}" style="display:block;width:max-content" title="${title}">${esc(label(m))} ${t}</span>`; }).join('')}</td>`).join('')}
       <td class="num">${g.acc}</td><td class="num">${g.rej}</td><td class="num"><strong>${g.v}</strong></td></tr>`).join('') || '<tr><td colspan="16" class="empty">這個年度與區域沒有媒合紀錄</td></tr>'}</tbody>
   </table></div>`;
   $$('[data-region]', box).forEach((b) => (b.onclick = () => { state.region = b.dataset.region; redraw(); }));
@@ -3640,7 +3642,8 @@ function openCaseDetailModal(c, r, notesMap) {
     ${warningHtml}
     ${monthsHtml}
     <div class="acts">
-      ${c.status !== '結案' && canRevertCase() ? '<button type="button" class="btn" data-revert style="margin-right:auto;color:var(--bad)">轉未成案</button>' : ''}
+      <button type="button" class="btn" data-decline style="margin-right:auto">拒絕紀錄</button>
+      ${c.status !== '結案' && canRevertCase() ? '<button type="button" class="btn" data-revert style="color:var(--bad)">轉未成案</button>' : ''}
       <button type="button" class="btn" data-no>關閉</button>
     </div>`,
   (m, close) => {
@@ -3657,6 +3660,108 @@ function openCaseDetailModal(c, r, notesMap) {
     if (xb) xb.onclick = () => openArchiveBoxEditor(c, () => { viewCases(); openCaseDetailModal(c, r, notesMap); });
     const vb = $('[data-revert]', m);
     if (vb) vb.onclick = () => openRevertToNoncaseModal(c, () => viewCases());
+    const db2 = $('[data-decline]', m);
+    if (db2) db2.onclick = () => openCaseDeclineModal(c);
+  });
+}
+
+// 拒絕加派／代班紀錄：個案已經成案（地址、服務內容都已確定），要加派服務或找
+// 代班時居服員拒絕——跟問案完全是不同情境，不需要走整張問案表單。直接存進
+// matches（用 case_roster_id 掛這筆個案，inquiry_id 留空），沿用同一套拒絕
+// 原因／主任拒案判定(V/X)／派案報表，算進居服員的拒案統計（見 matches_v 與
+// matches_one_parent check：inquiry_id、case_roster_id 兩者恰好填一個）。
+async function loadCaseDeclines(caseId) {
+  return db.all('matches_v', { case_roster_id: `eq.${caseId}`, order: 'contact_date.desc,id.desc' });
+}
+function caseDeclineList(declines, canDelete) {
+  if (!declines.length) return '<p class="small muted" style="margin-top:10px">目前沒有拒絕紀錄。</p>';
+  return `<div class="stack" style="margin-top:10px">${declines.map((m) => `
+    <article class="card small">
+      <div style="display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 10px">
+        <strong>${esc(m.caregiver_name)}</strong><span class="tag">${esc(m.scenario)}</span>
+        <span class="muted">${fmtDate(m.contact_date)}${m.staff_name ? ` · 記錄 ${esc(m.staff_name)}` : ''}</span>
+        ${judgeBadge(m)}
+      </div>
+      ${(m.reject_reason_names || []).length ? `<div style="margin-top:4px">${m.reject_reason_names.map((x) => `<span class="tag">${esc(x)}</span>`).join('')}</div>` : ''}
+      ${m.reject_note ? `<div class="small" style="color:var(--ink2);margin-top:4px">${esc(m.reject_note)}</div>` : ''}
+      ${canDelete ? `<div class="acts" style="margin-top:6px"><button type="button" class="link" style="color:var(--bad)" data-del-decline="${m.id}">刪除</button></div>` : ''}
+    </article>`).join('')}</div>`;
+}
+function openCaseDeclineModal(c) {
+  const cgs = L.cg.filter((x) => x.active).sort((a, b) => (a.code || 'zz').localeCompare(b.code || 'zz'));
+  const cgLabel = (x) => `${x.code ? `${x.code} ` : ''}${x.name}${x.region ? `（${x.region}）` : ''}`;
+  modal(`<h2>拒絕紀錄：${esc(c.name)}</h2>
+    <p class="small muted" style="margin:4px 0 10px">案號 ${esc(c.case_no)}。記錄「已成案個案要加派服務或找代班，但居服員拒絕」，不需要開新問案；會一併算進居服員拒案統計。</p>
+    <form class="stack" id="dform" novalidate>
+      <fieldset><legend>情境 <span class="req">*</span></legend><div class="radios">${['加派服務', '代班'].map((x) => `<label><input type="radio" name="scenario" value="${x}">${x}</label>`).join('')}</div></fieldset>
+      <div class="grid2">
+        <label class="f">居服員 <span class="req">*</span><input type="text" name="caregiver_name" list="dcglist" autocomplete="off" placeholder="輸入姓名或員編搜尋">
+          <datalist id="dcglist">${cgs.map((x) => `<option value="${esc(cgLabel(x))}">`).join('')}</datalist></label>
+        <label class="f">聯絡日期 <span class="req">*</span><input type="date" name="contact_date" value="${todayISO()}"></label>
+      </div>
+      <fieldset><legend>拒絕原因（可複選） <span style="color:var(--bad-strong)">*</span></legend><div class="checks">
+        ${L.rj.filter((x) => x.active).map((x) => `<label><input type="checkbox" name="rj" value="${x.id}" data-other="${x.name === '其他' ? '1' : ''}">${esc(x.name)}</label>`).join('')}
+      </div></fieldset>
+      <label class="f">拒絕說明<span class="req" id="drjOtherReq" hidden> *</span><textarea name="reject_note" style="min-height:60px" placeholder="居服員原話或細節"></textarea></label>
+      <p class="err-text" id="derr" hidden></p>
+      <div class="acts"><button type="button" class="btn" data-no>關閉</button><button type="submit" class="btn primary">儲存紀錄</button></div>
+    </form>
+    <div id="dlist"></div>`,
+  (box, close) => {
+    $('[data-no]', box).onclick = close;
+    const syncOther = () => { $('#drjOtherReq', box).hidden = !$('input[name=rj][data-other="1"]', box)?.checked; };
+    $$('input[name=rj]', box).forEach((x) => (x.onchange = syncOther));
+    let declines = [];
+    const wireList = () => {
+      $$('[data-del-decline]', box).forEach((btn) => {
+        btn.onclick = async () => {
+          const id = Number(btn.dataset.delDecline);
+          close();
+          const ok = await confirmBox('確定要刪除這筆拒絕紀錄嗎？', '刪除', true);
+          if (ok) {
+            try { await db.remove('matches', id); toast('已刪除'); } catch (e) { toast(e.message, true); }
+          }
+          openCaseDeclineModal(c);
+        };
+      });
+    };
+    const refreshList = async () => {
+      declines = await loadCaseDeclines(c.id);
+      $('#dlist', box).innerHTML = caseDeclineList(declines, isDirector());
+      wireList();
+    };
+    const f = $('#dform', box);
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const er = $('#derr', box);
+      const scenario = $('input[name=scenario]:checked', f)?.value;
+      const cgByLabel = new Map(cgs.map((x) => [cgLabel(x), x.id]));
+      const caregiverNameRaw = f.caregiver_name.value.trim();
+      const caregiver_id = caregiverNameRaw ? (cgByLabel.get(caregiverNameRaw) ?? null) : null;
+      const reject_reason_ids = $$('input[name=rj]:checked', f).map((x) => Number(x.value));
+      const reject_note = f.reject_note.value.trim() || null;
+      const otherChecked = $('input[name=rj][data-other="1"]', f)?.checked;
+      const miss = [];
+      if (!scenario) miss.push('情境');
+      if (!caregiver_id) miss.push(caregiverNameRaw ? '居服員（輸入的名字不在清單裡，請從建議選單選擇）' : '居服員');
+      if (!f.contact_date.value) miss.push('聯絡日期');
+      if (!reject_reason_ids.length) miss.push('拒絕原因');
+      if (otherChecked && !reject_note) miss.push('拒絕說明（勾選其他時必填）');
+      if (miss.length) { er.textContent = `請填寫：${miss.join('、')}`; er.hidden = false; return; }
+      const btn = $('button[type=submit]', f); btn.disabled = true;
+      try {
+        await db.insert('matches', {
+          case_roster_id: c.id, scenario, caregiver_id, contact_date: f.contact_date.value,
+          result: '拒絕', reject_reason_ids, reject_note, staff_id: me.id,
+        });
+        toast('已儲存拒絕紀錄'); refreshJudgeCount();
+        f.reset(); f.contact_date.value = todayISO();
+        er.hidden = true;
+        await refreshList();
+      } catch (e2) { er.textContent = e2.message; er.hidden = false; }
+      btn.disabled = false;
+    };
+    refreshList();
   });
 }
 
