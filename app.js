@@ -4797,20 +4797,26 @@ function wireCgAuditAttachments(m, cg, r) {
 const rocTotalMonth = (iso) => { if (!iso) return null; const y = rocYear(iso); const m = Number(iso.slice(5, 7)); return y * 12 + m; };
 const rocMonthKeyOf = (total) => { const y = Math.floor((total - 1) / 12); const m = total - y * 12; return `${y}/${String(m).padStart(2, '0')}`; };
 const CG_SUP_NEW_RULE_FROM = 115 * 12 + 6; // 115年6月起到職適用新制
-const isCgSupNewRule = (hireTotal) => hireTotal >= CG_SUP_NEW_RULE_FROM;
+const CG_SUP_NEWEST_RULE_FROM = 115 * 12 + 7; // 115年7月起到職適用最新制
+const cgSupRuleOf = (hireTotal) => (hireTotal >= CG_SUP_NEWEST_RULE_FROM ? 'newest' : hireTotal >= CG_SUP_NEW_RULE_FROM ? 'new' : 'old');
 
 // 舊制：到職後 1、2、3 個月各一次，接著第 6 個月一次，之後每半年一次。
-// 新制：到職後次月一次，之後每半年一次。
-function cgSupIntervals(isNew) {
-  return Array.from({ length: 50 }, (_, i) => (isNew ? (i === 0 ? 1 : 6) : (i === 0 ? 1 : i === 1 ? 1 : i === 2 ? 1 : i === 3 ? 3 : 6)));
+// 新制（115/6～115/6 到職適用）：到職後次月一次，之後每半年一次。
+// 最新制（115/7 起到職適用）：到職滿 3 個月第一次，滿 6 個月第二次，之後每半年一次。
+function cgSupIntervals(rule) {
+  return Array.from({ length: 50 }, (_, i) => {
+    if (rule === 'newest') return i === 0 || i === 1 ? 3 : 6;
+    if (rule === 'new') return i === 0 ? 1 : 6;
+    return i === 0 ? 1 : i === 1 ? 1 : i === 2 ? 1 : i === 3 ? 3 : 6;
+  });
 }
 
 // doneRows：這個人全部的 caregiver_supervisions 紀錄（含紙本勾稽狀態）。
 function evaluateCgSupervisions(cg, doneRows) {
   const hireTotal = rocTotalMonth(cg.hire_date);
   if (!hireTotal) return { slots: [], extraDone: [], hireTotal: null };
-  const isNew = isCgSupNewRule(hireTotal);
-  const intervals = cgSupIntervals(isNew);
+  const rule = cgSupRuleOf(hireTotal);
+  const intervals = cgSupIntervals(rule);
 
   const doneByMonth = new Map();
   for (const r of doneRows) doneByMonth.set(r.roc_year * 12 + r.roc_month, r);
@@ -4849,7 +4855,7 @@ function evaluateCgSupervisions(cg, doneRows) {
     if (prevTotal > limitTotal) break;
   }
   const extraDone = doneMos.filter((mo) => !usedDone.has(mo)).map((mo) => doneByMonth.get(mo));
-  return { slots, extraDone, hireTotal, isNew };
+  return { slots, extraDone, hireTotal, rule };
 }
 
 function cgSupStats(cg, doneRows) {
