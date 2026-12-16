@@ -2736,8 +2736,11 @@ function auditCases(rosterByNid, records, asOfMonth) {
       else if (lastHomeMonth === null) {
         homeState = preWindow ? '資料不足' : '缺漏(未收案家訪)';
       } else {
+        // 到期當月先算「缺漏」（本月應辦但還沒做），要等到下個月還是沒紀錄才算
+        // 「逾期」——跟 m >= dueMonth 直接判逾期不同，否則到期當月一到就立刻被
+        // 算進逾期，跟「本月應辦」的認知對不起來（比照個督的 overdue/dueThisMonth 判法）。
         const dueMonth = monthAdd(lastHomeMonth, 3);
-        homeState = m >= dueMonth ? '逾期' : '未到期';
+        homeState = m > dueMonth ? '逾期' : m === dueMonth ? '缺漏(待補家訪)' : '未到期';
       }
       const phoneState = phoneDone ? '達標' : '缺漏';
       monthStatus[m] = { 家訪: homeState, 電訪: phoneState, 家訪日期: home.get(m) || null, 電訪日期: phone.get(m) || null };
@@ -2873,6 +2876,9 @@ function prevVisitDateFor(r, m, type) {
   }
   return kind === '家訪日期' ? (r.lastHomeDate || null) : null;
 }
+// 家訪「缺漏」有兩種來源（從沒收案家訪過 / 週期到期還沒補訪），畫面上都算「家訪缺漏」
+// 這個類型，統一用這個判斷式，不要散落各處各寫一次條件式，以免漏改。
+const isHomeDeficientState = (s) => s === '缺漏(未收案家訪)' || s === '缺漏(待補家訪)';
 const visitExcuseKey = (nid, month, type) => `${nid}|${month}|${type}`;
 function visitExcused(notesMap, nid, month, type) {
   const n = notesMap?.get(visitExcuseKey(nid, month, type));
@@ -2897,7 +2903,7 @@ async function drawVisitList(box, audit) {
     for (const m of r.months) {
       const st = r.monthStatus[m];
       if (st.電訪 === '缺漏') allItems.push({ r, m, type: '電訪缺漏' });
-      if (st.家訪 === '缺漏(未收案家訪)') allItems.push({ r, m, type: '家訪缺漏' });
+      if (isHomeDeficientState(st.家訪)) allItems.push({ r, m, type: '家訪缺漏' });
       else if (st.家訪 === '逾期') allItems.push({ r, m, type: '家訪逾期' });
     }
   }
@@ -2942,7 +2948,10 @@ async function drawVisitList(box, audit) {
         <td>${excused ? '<span class="chip">⇄ 已說明</span>' : `<span class="st ${it.type === '家訪逾期' ? 'r-拒絕' : 's-問案中'}">${it.type}</span>`}</td>
         <td class="nowrap">${prevDate ? fmtDate(prevDate) : '<span class="faint">無</span>'}</td>
         <td>
-          <input type="text" class="vnote" data-nid="${esc(it.r.nationalId)}" data-m="${it.m}" data-type="${esc(it.type)}" value="${esc(n?.note || '')}" placeholder="例：已電聯家屬確認" style="width:100%;margin-bottom:4px">
+          <div style="display:flex;gap:4px;margin-bottom:4px">
+            <input type="text" class="vnote" data-nid="${esc(it.r.nationalId)}" data-m="${it.m}" data-type="${esc(it.type)}" value="${esc(n?.note || '')}" placeholder="例：已電聯家屬確認" style="flex:1">
+            <button type="button" class="btn small vsave">儲存</button>
+          </div>
           <label class="inline-check small"${isAdmin() ? '' : ' title="僅管理者可以勾選"'}><input type="checkbox" class="vexcuse" data-nid="${esc(it.r.nationalId)}" data-m="${it.m}" data-type="${esc(it.type)}" ${excused ? 'checked' : ''} ${isAdmin() ? '' : 'disabled'}>提前或延後辦理（不列入缺漏/逾期，需填寫原因）</label>
           <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px">${VISIT_EXCUSE_PHRASES.map((p) => `<button type="button" class="btn small vphrase" data-phrase="${esc(p)}">${esc(p)}</button>`).join('')}</div>
         </td></tr>`;
@@ -2963,8 +2972,23 @@ async function drawVisitList(box, audit) {
       toast('已儲存');
     } catch (e) { toast(e.message, true); }
   };
+  // 原因說明改成按「儲存」才送出，不要用 blur 自動儲存——填寫時常會停頓一段
+  // 時間才點別的地方觸發 blur，萬一這段閒置期間登入狀態已經逾時，自動儲存會
+  // 無聲失敗，人員不會發現沒存到；改成明確按鈕，失敗也有 toast 提示。
   $$('.vnote').forEach((input) => {
-    input.onblur = () => saveNote(input.dataset.nid, input.dataset.m, input.dataset.type, { note: input.value.trim() || null });
+    input.onkeydown = (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      $('.vsave', input.closest('tr'))?.click();
+    };
+  });
+  $$('.vsave').forEach((btn) => {
+    btn.onclick = async () => {
+      const input = $('.vnote', btn.closest('tr'));
+      btn.disabled = true;
+      await saveNote(input.dataset.nid, input.dataset.m, input.dataset.type, { note: input.value.trim() || null });
+      btn.disabled = false;
+    };
   });
   $$('.vexcuse').forEach((cb) => {
     cb.onchange = async () => {
@@ -3016,7 +3040,7 @@ function drawVisitStats(box, audit) {
       // 上面小計表的邏輯一致），但個別項目的 type 還是分開記，名單裡看得出是哪一種。已標記
       // 「提前或延後辦理」的筆數不計入（跟「缺漏清單」頁籤的小計邏輯一致）。
       if (st.電訪 === '缺漏' && !visitExcused(notesMap, r.nationalId, m, '電訪缺漏')) { a.phoneMissing++; cell.phone++; cell.phoneItems.push({ nid: r.nationalId, name: r.name, caseNo: r.caseNo, type: '電訪缺漏' }); }
-      if (st.家訪 === '缺漏(未收案家訪)' && !visitExcused(notesMap, r.nationalId, m, '家訪缺漏')) { a.homeMissing++; cell.home++; cell.homeItems.push({ nid: r.nationalId, name: r.name, caseNo: r.caseNo, type: '家訪缺漏' }); }
+      if (isHomeDeficientState(st.家訪) && !visitExcused(notesMap, r.nationalId, m, '家訪缺漏')) { a.homeMissing++; cell.home++; cell.homeItems.push({ nid: r.nationalId, name: r.name, caseNo: r.caseNo, type: '家訪缺漏' }); }
       else if (st.家訪 === '逾期' && !visitExcused(notesMap, r.nationalId, m, '家訪逾期')) { a.homeOverdue++; cell.home++; cell.homeItems.push({ nid: r.nationalId, name: r.name, caseNo: r.caseNo, type: '家訪逾期' }); }
       if (cell.home || cell.phone) a.byMonth.set(m, cell);
     }
@@ -3276,7 +3300,7 @@ function drawCaseRosterTable(box, data) {
   // 「提前或延後辦理」已說明的那一筆不算缺漏/逾期，跟「缺漏清單」頁籤的小計邏輯一致。
   const rowIssue = ({ r, m, st }) => !!st && (
     (st.家訪 === '逾期' && !visitExcused(audit.notesMap, r.nationalId, m, '家訪逾期'))
-    || (st.家訪 === '缺漏(未收案家訪)' && !visitExcused(audit.notesMap, r.nationalId, m, '家訪缺漏'))
+    || (isHomeDeficientState(st.家訪) && !visitExcused(audit.notesMap, r.nationalId, m, '家訪缺漏'))
     || (st.電訪 === '缺漏' && !visitExcused(audit.notesMap, r.nationalId, m, '電訪缺漏'))
   );
   const sortIcon = (field) => caseRosterState.sortBy === field ? `<span class="small muted">${caseRosterState.sortDir === 'asc' ? '▲' : '▼'}</span>` : '';
@@ -3371,13 +3395,17 @@ function drawCaseRosterTable(box, data) {
         // 「最近一次家訪」要顯示實際上一次合格家訪的日期（r.lastHomeMonth），不是目前月份的到期狀態
         // ——目前月份狀態（達標/未到期/逾期）另外用小標籤附加在日期後面，不能取代日期本身。
         // 逾期標籤用 position:absolute 靠右貼齊，脫離文字排版流程，讓日期本身不管有沒有標籤都維持置中。
-        const homeMissingType = st?.家訪 === '逾期' ? '家訪逾期' : st?.家訪 === '缺漏(未收案家訪)' ? '家訪缺漏' : null;
+        const homeMissingType = st?.家訪 === '逾期' ? '家訪逾期' : isHomeDeficientState(st?.家訪) ? '家訪缺漏' : null;
         const homeExc = homeMissingType && visitExcused(audit.notesMap, r?.nationalId, m, homeMissingType);
         const phoneExc = st?.電訪 === '缺漏' && visitExcused(audit.notesMap, r?.nationalId, m, '電訪缺漏');
+        const homeTagHtml = homeExc ? '<span class="chip" style="position:absolute;right:8px;top:50%;transform:translateY(-50%)">⇄ 已說明</span>'
+          : st?.家訪 === '逾期' ? '<span class="st r-拒絕" style="position:absolute;right:8px;top:50%;transform:translateY(-50%)">逾期</span>'
+          : isHomeDeficientState(st?.家訪) ? '<span class="st s-問案中" style="position:absolute;right:8px;top:50%;transform:translateY(-50%)">本月應辦</span>'
+          : '';
         const homeCell = auditLoading ? '<span class="faint">計算中…</span>'
           : !audit.logMinMonth ? '<span class="faint">尚無訪視紀錄</span>'
           : !r ? '<span class="faint">—</span>'
-          : r.lastHomeDate ? `${fmtDate(r.lastHomeDate)}${st?.家訪 === '逾期' ? (homeExc ? '<span class="chip" style="position:absolute;right:8px;top:50%;transform:translateY(-50%)">⇄ 已說明</span>' : '<span class="st r-拒絕" style="position:absolute;right:8px;top:50%;transform:translateY(-50%)">逾期</span>') : ''}`
+          : r.lastHomeDate ? `${fmtDate(r.lastHomeDate)}${homeTagHtml}`
           : st?.家訪 === '資料不足' ? '<span class="chip">尚無訪視歷史</span>'
           : homeExc ? '<span class="chip">⇄ 已說明</span>'
           : '<span class="st r-拒絕">未收案家訪</span>';
@@ -3626,7 +3654,7 @@ function openCaseDetailModal(c, r, notesMap) {
   const issueMonths = r ? r.months.filter((m) => {
     const st = r.monthStatus[m];
     return (st.家訪 === '逾期' && !visitExcused(notesMap, r.nationalId, m, '家訪逾期'))
-      || (st.家訪 === '缺漏(未收案家訪)' && !visitExcused(notesMap, r.nationalId, m, '家訪缺漏'))
+      || (isHomeDeficientState(st.家訪) && !visitExcused(notesMap, r.nationalId, m, '家訪缺漏'))
       || (st.電訪 === '缺漏' && !visitExcused(notesMap, r.nationalId, m, '電訪缺漏'));
   }) : [];
   const warningHtml = issueMonths.length
@@ -3637,9 +3665,9 @@ function openCaseDetailModal(c, r, notesMap) {
   const monthsHtml = r ? `<div class="tbox" style="max-height:50vh;overflow:auto;margin-top:10px"><table class="t"><thead><tr><th>月份</th><th>家訪</th><th>電訪</th></tr></thead>
       <tbody>${r.months.map((m) => {
         const st = r.monthStatus[m];
-        const homeExcRow = (st.家訪 === '逾期' && visitExcused(notesMap, r.nationalId, m, '家訪逾期')) || (st.家訪 === '缺漏(未收案家訪)' && visitExcused(notesMap, r.nationalId, m, '家訪缺漏')) || null;
+        const homeExcRow = (st.家訪 === '逾期' && visitExcused(notesMap, r.nationalId, m, '家訪逾期')) || (isHomeDeficientState(st.家訪) && visitExcused(notesMap, r.nationalId, m, '家訪缺漏')) || null;
         const phoneExcRow = st.電訪 === '缺漏' ? visitExcused(notesMap, r.nationalId, m, '電訪缺漏') : null;
-        const homeIssue = (st.家訪 === '逾期' || st.家訪 === '缺漏(未收案家訪)') && !homeExcRow;
+        const homeIssue = (st.家訪 === '逾期' || isHomeDeficientState(st.家訪)) && !homeExcRow;
         const phoneIssue = st.電訪 === '缺漏' && !phoneExcRow;
         const homeText = st.家訪 === '達標' ? `達標（${fmtDate(st.家訪日期)}）` : homeExcRow ? `⇄ 提前或延後辦理${homeExcRow.note ? `：${homeExcRow.note}` : ''}` : st.家訪;
         const phoneText = st.電訪 === '達標' ? `達標（${fmtDate(st.電訪日期)}）` : phoneExcRow ? `⇄ 提前或延後辦理${phoneExcRow.note ? `：${phoneExcRow.note}` : ''}` : st.電訪;
@@ -5401,7 +5429,7 @@ async function drawReportB72(box) {
     const hs = r.monthStatus[m].家訪;
     if (hs === '未到期') return null;
     if (hs === '達標') return '達標';
-    const type = hs === '缺漏(未收案家訪)' ? '家訪缺漏' : '家訪逾期';
+    const type = isHomeDeficientState(hs) ? '家訪缺漏' : '家訪逾期';
     return visitExcused(audit.notesMap, r.nationalId, m, type) ? '說明' : '逾期';
   };
   const markCell = (state) => state === '達標' ? '<td style="background:var(--ok-bg);color:var(--ok);text-align:center">✓</td>'
