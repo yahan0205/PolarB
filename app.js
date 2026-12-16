@@ -2858,6 +2858,21 @@ const VISIT_EXCUSE_PHRASES = [
   '個案/家屬要求改期', '個案臨時住院或外出就醫', '居服員排班調整順延',
   '督導排程／人力調整', '天候或交通因素延後', '提前訪視，提前完成',
 ];
+// 缺漏清單「前次日期」：同一人、同一種類型（家訪／電訪）在這個缺漏月份之前
+// 最近一次實際達標的訪視日期，方便居督一看就知道距離上次訪視多久，不用自己
+// 再回頭翻逐月表格。r.months 由舊到新排序，往回找第一筆有日期的月份即可；
+// 連 r.months 範圍內都沒有的話（缺漏剛好是稽核範圍最早幾個月），家訪再退回
+// 稽核起點前的歷史基準 r.lastHomeDate（電訪沒有這種跨窗口基準可用，歷史上
+// 本來就没有再往前一樣的資料）。
+function prevVisitDateFor(r, m, type) {
+  const kind = type === '電訪缺漏' ? '電訪日期' : '家訪日期';
+  const idx = r.months.indexOf(m);
+  for (let i = idx - 1; i >= 0; i--) {
+    const d = r.monthStatus[r.months[i]]?.[kind];
+    if (d) return d;
+  }
+  return kind === '家訪日期' ? (r.lastHomeDate || null) : null;
+}
 const visitExcuseKey = (nid, month, type) => `${nid}|${month}|${type}`;
 function visitExcused(notesMap, nid, month, type) {
   const n = notesMap?.get(visitExcuseKey(nid, month, type));
@@ -2917,19 +2932,21 @@ async function drawVisitList(box, audit) {
     <label class="inline-check">月份 <select id="vlMonth">${opt('全部', '全部', visitListState.month)}${months.map((m) => opt(m, fmtMonth(m), visitListState.month)).join('')}</select></label>
     <label class="inline-check">缺漏類型 <select id="vlType">${opt('全部', '全部', visitListState.type)}${VISIT_DEFICIENCY_TYPES.map((t) => opt(t, t, visitListState.type)).join('')}</select></label>
   </div>
-  <div class="tbox"><table class="t"><thead><tr><th>主責督導</th><th>姓名</th><th id="th-vmonth" style="cursor:pointer;user-select:none" title="點擊排序">月份 <span class="small muted">${sortArrow}</span></th><th>缺漏類型</th><th>原因說明／提前或延後辦理</th></tr></thead>
+  <div class="tbox"><table class="t"><thead><tr><th>主責督導</th><th>姓名</th><th id="th-vmonth" style="cursor:pointer;user-select:none" title="點擊排序">月份 <span class="small muted">${sortArrow}</span></th><th>缺漏類型</th><th>前次日期</th><th>原因說明／提前或延後辦理</th></tr></thead>
     <tbody>${items.map((it) => {
       const key = visitExcuseKey(it.r.nationalId, it.m, it.type);
       const n = notesMap.get(key);
       const excused = !!n?.excused;
+      const prevDate = prevVisitDateFor(it.r, it.m, it.type);
       return `<tr${excused ? ' style="opacity:.7"' : ''}><td class="nowrap">${esc(it.r.owner)}</td><td class="nowrap">${esc(it.r.name)}</td><td class="nowrap">${fmtMonth(it.m)}</td>
         <td>${excused ? '<span class="chip">⇄ 已說明</span>' : `<span class="st ${it.type === '家訪逾期' ? 'r-拒絕' : 's-問案中'}">${it.type}</span>`}</td>
+        <td class="nowrap">${prevDate ? fmtDate(prevDate) : '<span class="faint">無</span>'}</td>
         <td>
           <input type="text" class="vnote" data-nid="${esc(it.r.nationalId)}" data-m="${it.m}" data-type="${esc(it.type)}" value="${esc(n?.note || '')}" placeholder="例：已電聯家屬確認" style="width:100%;margin-bottom:4px">
           <label class="inline-check small"${isAdmin() ? '' : ' title="僅管理者可以勾選"'}><input type="checkbox" class="vexcuse" data-nid="${esc(it.r.nationalId)}" data-m="${it.m}" data-type="${esc(it.type)}" ${excused ? 'checked' : ''} ${isAdmin() ? '' : 'disabled'}>提前或延後辦理（不列入缺漏/逾期，需填寫原因）</label>
           <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px">${VISIT_EXCUSE_PHRASES.map((p) => `<button type="button" class="btn small vphrase" data-phrase="${esc(p)}">${esc(p)}</button>`).join('')}</div>
         </td></tr>`;
-    }).join('') || '<tr><td colspan="5" class="empty">目前沒有缺漏項目。</td></tr>'}</tbody></table></div>`;
+    }).join('') || '<tr><td colspan="6" class="empty">目前沒有缺漏項目。</td></tr>'}</tbody></table></div>`;
   $('#vlOwner').onchange = (e) => { visitListState.owner = e.target.value; drawVisitList(box, audit); };
   $('#vlMonth').onchange = (e) => { visitListState.month = e.target.value; drawVisitList(box, audit); };
   $('#vlType').onchange = (e) => { visitListState.type = e.target.value; drawVisitList(box, audit); };
