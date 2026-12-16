@@ -4844,7 +4844,9 @@ function evaluateCgSupervisions(cg, doneRows) {
         if (!usedDone.has(mo) && mo > prevTotal && doneByMonth.get(mo).off_schedule) { found = mo; usedDone.add(mo); break; }
       }
     }
-    const pastDue = dueBy <= effNowTotal;
+    // 應辦當月還沒過完，不算逾期——嚴格小於才算逾期，等於才算「本月應辦」，
+    // 否則應辦月份一到就會立刻被算進逾期，跟上面統計「本月應辦」對不起來。
+    const pastDue = dueBy < effNowTotal;
     slots.push({
       seq: i + 1, dueByTotal: dueBy, windowStartTotal: prevTotal + 1,
       doneTotal: found, doneRow: found ? doneByMonth.get(found) : null,
