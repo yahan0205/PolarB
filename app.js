@@ -4874,7 +4874,25 @@ function cgSupStats(cg, doneRows) {
   return { total, completed, overdue, dueNow, ok: overdue === 0 && !notYetDue, notYetDue, lastDone, paperDue };
 }
 
-let cgSupState = { region: null, status: 'all', supervisor: '全部', onlyPaperDue: false, showResigned: false, onlyMine: false, q: '', codeSort: 'asc' };
+let cgSupState = { region: null, status: 'all', supervisor: '全部', onlyPaperDue: false, showResigned: false, onlyMine: false, q: '', codeSort: 'asc', view: 'list', calYear: new Date().getFullYear() - 1911 };
+const cgSupCalStatusText = (s) => s.done
+  ? (s.doneRow.off_schedule ? `提前或延後辦理（${rocMonthKeyOf(s.doneTotal)}）` : `已於 ${rocMonthKeyOf(s.doneTotal)} 辦理`)
+  : s.overdue ? '⚠ 逾期未辦' : s.dueThisMonth ? '📅 本月應辦' : '尚未到期';
+// 「依月份總表」：把每位居服員的個督時間軸攤平，依「應辦月份」分組——不是
+// 依完成月份，是因為這份總表要回答「這個月『應該』要辦誰」，不是「這個月
+// 辦了誰」，兩者在提前/延後辦理、或逾期拖到下個月才補辦時會不一樣。
+function cgSupCalendarGroups(cgs, byCg, rocYear) {
+  const yFrom = rocYear * 12 + 1, yTo = rocYear * 12 + 12;
+  const byMonth = Array.from({ length: 12 }, () => []);
+  for (const c of cgs) {
+    const { slots } = evaluateCgSupervisions(c, byCg.get(c.id) || []);
+    for (const s of slots) {
+      if (s.dueByTotal < yFrom || s.dueByTotal > yTo) continue;
+      byMonth[s.dueByTotal - yFrom].push({ c, s });
+    }
+  }
+  return byMonth;
+}
 const canRecordCgSup = (cg) => canEditCgAudit(cg);
 const canCheckCgSupPaper = () => hasPerm('cg_supervision_paper_check');
 
@@ -4917,9 +4935,43 @@ async function viewCgSupervisionList() {
     // 不變，兩個入口共用同一個 openCgSupRecordModal()。
     const editableCgs = L.cg.filter((c) => canRecordCgSup(c) && c.hire_date);
 
-    $('#main').innerHTML = `
-    <div class="head"><div><h1>個督檢核</h1><div class="muted small" style="margin-top:4px">追蹤每位居服員的個別督導辦理狀況，督導只能記錄自己負責區域的居服員。</div></div>
-      <div class="right">${editableCgs.length ? '<button type="button" class="btn primary" id="cgsListNew">＋ 記錄個督</button>' : ''}</div></div>
+    const headHtml = `<div class="head"><div><h1>個督檢核</h1><div class="muted small" style="margin-top:4px">追蹤每位居服員的個別督導辦理狀況，督導只能記錄自己負責區域的居服員。</div></div>
+      <div class="right">${editableCgs.length ? '<button type="button" class="btn primary" id="cgsListNew">＋ 記錄個督</button>' : ''}</div></div>`;
+    const viewTabsHtml = `<div class="seg" role="group" aria-label="檢視方式" style="margin-bottom:12px">
+      <button type="button" data-cgsview="list" class="${cgSupState.view === 'list' ? 'on' : ''}">依人員清單</button>
+      <button type="button" data-cgsview="calendar" class="${cgSupState.view === 'calendar' ? 'on' : ''}">依月份總表</button>
+    </div>`;
+
+    let bodyHtml;
+    if (cgSupState.view === 'calendar') {
+      const calCgs = L.cg.filter((c) => (cgSupState.region === '全部' || c.region === cgSupState.region) && (cgSupState.showResigned || !c.resign_date) && c.hire_date);
+      const calGroups = cgSupCalendarGroups(calCgs, byCg, cgSupState.calYear);
+      const calTotal = calGroups.reduce((s, g) => s + g.length, 0);
+      const calYears = []; for (let k = new Date().getFullYear() - 1911 + 1; k >= 114; k--) calYears.push(k);
+      bodyHtml = `
+      <div class="card filters" style="margin-bottom:12px">
+        <label class="inline-check">年度 <select id="cgsCalYear">${calYears.map((k) => opt(k, `${k} 年`, cgSupState.calYear)).join('')}</select></label>
+        <div class="seg" role="group" aria-label="區域">${['全部', ...REGIONS].map((r) => `<button type="button" data-cgsregion="${r}" class="${cgSupState.region === r ? 'on' : ''}">${r}</button>`).join('')}</div>
+        <label class="inline-check"><input type="checkbox" id="cgsShowResigned" ${cgSupState.showResigned ? 'checked' : ''}>顯示離職</label>
+      </div>
+      <div class="muted small" style="margin-bottom:8px">${cgSupState.calYear} 年共 ${calTotal} 人次應辦個督</div>
+      ${calGroups.map((list, i) => {
+        const m = i + 1;
+        if (!list.length) return `<div class="card" style="margin-bottom:10px"><strong>${cgSupState.calYear}/${String(m).padStart(2, '0')}</strong><span class="muted small" style="margin-left:8px">0 人</span></div>`;
+        list.sort((a, b) => (a.c.code || 'zz').localeCompare(b.c.code || 'zz', undefined, { numeric: true }));
+        return `<div class="card" style="margin-bottom:10px">
+          <div style="margin-bottom:8px"><strong>${cgSupState.calYear}/${String(m).padStart(2, '0')}</strong><span class="muted small" style="margin-left:8px">${list.length} 人</span></div>
+          <div class="tbox"><table class="t">
+            <thead><tr><th>員編</th><th>姓名</th><th>區域</th><th>主責居督</th><th>到職日</th><th>第幾次</th><th>狀態</th></tr></thead>
+            <tbody>${list.map(({ c, s }) => `<tr${s.overdue ? ' style="background:var(--bad-bg)"' : ''}>
+              <td class="nowrap">${esc(c.code || '')}</td><td>${esc(c.name)}</td><td>${esc(c.region || '')}</td>
+              <td>${esc(L.staffById[c.lead_supervisor_staff_id]?.name || '')}</td>
+              <td class="nowrap">${fmtDate(c.hire_date)}</td><td>第 ${s.seq} 次</td><td>${esc(cgSupCalStatusText(s))}</td></tr>`).join('')}</tbody>
+          </table></div>
+        </div>`;
+      }).join('')}`;
+    } else {
+      bodyHtml = `
     <div class="card" style="margin-bottom:16px">
       <div style="display:flex;flex-wrap:wrap;gap:16px 40px">
         <div><div class="small muted">居服員人數</div><div style="font-size:26px;font-weight:700">${allRows.length}</div></div>
@@ -4961,7 +5013,18 @@ async function viewCgSupervisionList() {
         </tr>`;
       }).join('') || '<tr><td colspan="9" class="empty">沒有符合條件的居服員</td></tr>'}</tbody>
     </table></div>`;
+    }
 
+    $('#main').innerHTML = `${headHtml}${viewTabsHtml}${bodyHtml}`;
+
+    $$('[data-cgsview]').forEach((b) => (b.onclick = () => { cgSupState.view = b.dataset.cgsview; draw(); }));
+    if (cgSupState.view === 'calendar') {
+      $('#cgsCalYear').onchange = (e) => { cgSupState.calYear = Number(e.target.value); draw(); };
+      $$('[data-cgsregion]').forEach((b) => (b.onclick = () => { cgSupState.region = b.dataset.cgsregion; draw(); }));
+      $('#cgsShowResigned').onchange = (e) => { cgSupState.showResigned = e.target.checked; draw(); };
+      $('#cgsListNew')?.addEventListener('click', () => openCgSupPicker(editableCgs));
+      return;
+    }
     $$('[data-cgsregion]').forEach((b) => (b.onclick = () => { cgSupState.region = b.dataset.cgsregion; draw(); }));
     $$('[data-cgsstatus]').forEach((b) => (b.onclick = () => { cgSupState.status = b.dataset.cgsstatus; draw(); }));
     $('#cgsSupSel').onchange = (e) => { cgSupState.supervisor = e.target.value; draw(); };
