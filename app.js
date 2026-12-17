@@ -32,6 +32,10 @@ const TIME_OPTIONS = (() => {
   }
   return out.join('');
 })();
+// 全站只要是「全部／新莊／淡水」的頁面篩選，一律用這組 .seg 卡片樣式呈現
+// （<div class="seg" role="group" aria-label="區域">…<button data-xxxregion>…</div>，
+// 參考 viewInquiries 的寫法），不要用下拉選單或 checkbox；之後新增功能需要
+// 區域篩選時也請沿用同一組樣式，保持全站一致。
 const REGIONS = ['新莊', '淡水'];
 const STATUSES = ['問案中', '成案', '未成案'];
 
@@ -618,7 +622,7 @@ function renderRotationLogSection(rotationLog, state) {
   return `<section class="card stack" style="margin-top:16px">
     <h2 style="margin:0">管理 · 輪替系統 Log</h2>
     <p class="small muted" style="margin:0">以每筆問案為單位記載：輪接預計分配到的主責居督、最終成案居督；未成案後額度釋出、人工改派原因都會列在備註裡。</p>
-    <div class="card filters" style="margin:0"><label class="inline-check">區域 <select id="rlog-region">${opt('全部', '全部', state.region)}${REGIONS.map((r) => opt(r, r, state.region)).join('')}</select></label>
+    <div class="card filters" style="margin:0"><div class="seg" role="group" aria-label="區域">${['全部', ...REGIONS].map((r) => `<button type="button" data-rlogregion="${r}" class="${state.region === r ? 'on' : ''}">${r}</button>`).join('')}</div>
       <span class="small muted">共 ${rows.length} 筆</span></div>
     <div class="tbox"><table class="t"><thead><tr><th>時間戳</th><th>區域</th><th>個案姓名</th><th>輪替預計主責居督</th><th>最終成案居督</th><th>備註</th></tr></thead>
       <tbody>${rows.map((x) => `<tr><td class="nowrap">${fmtTime(x.timestamp)}</td><td class="nowrap">${esc(x.region)}</td><td class="nowrap">${esc(x.clientName || '')}</td>
@@ -700,7 +704,7 @@ async function viewRotationAdmin() {
       ${renderCaseloadSection(configs, caseloadByStaff, caseloadMode)}
       ${renderRotationLogSection(rotationLog, rotationLogState)}`;
     $('#rlog-caseload-toggle').onclick = () => { caseloadMode = caseloadMode === 'month' ? 'recent3' : 'month'; draw(); };
-    $('#rlog-region').onchange = (e) => { rotationLogState.region = e.target.value; draw(); };
+    $$('[data-rlogregion]').forEach((el) => el.onclick = () => { rotationLogState.region = el.dataset.rlogregion; draw(); });
     $('#rotation-region').onchange=(e)=>{ region=e.target.value; const next=configs[REGIONS.indexOf(region)];enabledChoice=Boolean(next.enabled); choices=next.slots.map((x)=>x.staff_id); draw(); };
     $('#rotation-enabled').onchange=(e)=>{enabledChoice=e.target.checked;};
     $$('[data-slot]').forEach((el)=>el.onchange=()=>{choices[Number(el.dataset.slot)]=Number(el.value);});
@@ -5493,7 +5497,7 @@ async function drawReportB72(box) {
    「居家服務督導員」用跟全站其他頁面一致的判定方式（role !== 'clerk' 且有設定 region），
    不是只看 role 字面值，兼職帶案的管理者（陳冠文、邱羿綺之類）也要算進去。 */
 const MEETING_STATUSES = ['出席', '請假', '離職', '未到職', '留停', '其他'];
-const meetingState = { rocYear: thisRocYearNow, type: '全部', status: '全部', q: '', regions: [...REGIONS] };
+const meetingState = { rocYear: thisRocYearNow, type: '全部', status: '全部', q: '', region: '全部' };
 function meetingRoster() {
   const cgRows = L.cg.map((c) => ({ ptype: 'cg', id: c.id, code: c.code, name: c.name, region: c.region, active: c.active, roleLabel: '照顧服務員' }));
   const supRows = L.staff.filter((s) => s.role !== 'clerk' && s.region)
@@ -5521,7 +5525,7 @@ function drawMeetingAttendanceBody(box, roster, map) {
   const q = meetingState.q.trim().toLowerCase();
   const shown = roster.filter((p) => (meetingState.type === '全部' || p.roleLabel === meetingState.type)
     && (meetingState.status === '全部' || (meetingState.status === '在職' ? p.active : !p.active))
-    && meetingState.regions.includes(p.region)
+    && (meetingState.region === '全部' || p.region === meetingState.region)
     && (!q || [p.name, p.code].some((x) => (x || '').toLowerCase().includes(q))))
     .sort((a, b) => (a.code || 'zz').localeCompare(b.code || 'zz', undefined, { numeric: true }));
   const monthCount = Array.from({ length: 12 }, () => 0);
@@ -5533,10 +5537,10 @@ function drawMeetingAttendanceBody(box, roster, map) {
   box.innerHTML = `
   <p class="muted small" style="margin:0 0 10px">${canEdit ? '點月份格子登錄居服員月會暨團督的出席狀況' : '目前帳號沒有登錄權限，以下僅供查看'}；名單跟著「居服員」「居督」主檔自動更新，新進人員會自動出現。</p>
   <div class="card filters" style="margin-bottom:10px">
+    <div class="seg" role="group" aria-label="區域">${['全部', ...REGIONS].map((r) => `<button type="button" data-mtregion="${r}" class="${meetingState.region === r ? 'on' : ''}">${r}</button>`).join('')}</div>
     <label class="inline-check">民國年度 <select id="mtYear">${years.map((y) => opt(y, `${y}年`, meetingState.rocYear)).join('')}</select></label>
     <label class="inline-check">身分類別 <select id="mtType">${opt('全部', '全部', meetingState.type)}${opt('照顧服務員', '照顧服務員', meetingState.type)}${opt('居家服務督導員', '居家服務督導員', meetingState.type)}</select></label>
     <label class="inline-check">在職狀態 <select id="mtStatus">${opt('全部', '全部', meetingState.status)}${opt('在職', '在職', meetingState.status)}${opt('已離職', '已離職', meetingState.status)}</select></label>
-    ${REGIONS.map((r) => `<label class="inline-check"><input type="checkbox" class="mtregion" value="${esc(r)}" ${meetingState.regions.includes(r) ? 'checked' : ''}>${esc(r)}</label>`).join('')}
     <input type="search" class="grow" id="mtQ" placeholder="搜尋姓名、員編" value="${esc(meetingState.q)}">
   </div>
   <div class="muted small" style="margin-bottom:8px">共 ${shown.length} 人</div>
@@ -5561,11 +5565,8 @@ function drawMeetingAttendanceBody(box, roster, map) {
   $('#mtType', box).onchange = (e) => { meetingState.type = e.target.value; drawMeetingAttendanceBody(box, roster, map); };
   $('#mtStatus', box).onchange = (e) => { meetingState.status = e.target.value; drawMeetingAttendanceBody(box, roster, map); };
   $('#mtQ', box).oninput = (e) => { meetingState.q = e.target.value; drawMeetingAttendanceBody(box, roster, map); };
-  $$('.mtregion', box).forEach((cb) => {
-    cb.onchange = () => {
-      meetingState.regions = $$('.mtregion', box).filter((x) => x.checked).map((x) => x.value);
-      drawMeetingAttendanceBody(box, roster, map);
-    };
+  $$('[data-mtregion]', box).forEach((el) => {
+    el.onclick = () => { meetingState.region = el.dataset.mtregion; drawMeetingAttendanceBody(box, roster, map); };
   });
   $$('.mtcell', box).forEach((btn) => {
     btn.onclick = () => {
