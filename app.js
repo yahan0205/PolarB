@@ -4228,6 +4228,7 @@ async function viewPagePermAdmin() {
 // 方便知道目前授權狀況，但不能自己改。
 const BUSINESS_PERMISSIONS = [
   { key: 'cg_supervision_paper_check', label: '個督紙本勾稽' },
+  { key: 'meeting_attendance_edit', label: '月會出席登錄' },
 ];
 let businessPermCodeSort = 'asc';
 async function viewBusinessPermAdmin() {
@@ -5512,6 +5513,10 @@ const meetingStatusTag = (rec) => {
   return `<span class="st ${cls}">${esc(rec.status)}</span>`;
 };
 function drawMeetingAttendanceBody(box, roster, map) {
+  // 登錄/編輯是獨立的業務權限（meeting_attendance_edit，跟個督紙本勾稽同一套機制），
+  // 不是看「統計」子頁籤的頁面權限就能動手——主任/管理者不限，其餘角色要被個別
+  // 授權才看得到可以點的格子，沒授權的人看到的是唯讀的狀態標籤。
+  const canEdit = hasPerm('meeting_attendance_edit');
   const years = []; for (let y = thisRocYearNow + 1; y >= 114; y--) years.push(y);
   const q = meetingState.q.trim().toLowerCase();
   const shown = roster.filter((p) => (meetingState.type === '全部' || p.roleLabel === meetingState.type)
@@ -5525,7 +5530,7 @@ function drawMeetingAttendanceBody(box, roster, map) {
     }
   }
   box.innerHTML = `
-  <p class="muted small" style="margin:0 0 10px">點月份格子登錄居服員月會暨團督的出席狀況；名單跟著「居服員」「居督」主檔自動更新，新進人員會自動出現。</p>
+  <p class="muted small" style="margin:0 0 10px">${canEdit ? '點月份格子登錄居服員月會暨團督的出席狀況' : '目前帳號沒有登錄權限，以下僅供查看'}；名單跟著「居服員」「居督」主檔自動更新，新進人員會自動出現。</p>
   <div class="card filters" style="margin-bottom:10px">
     <label class="inline-check">民國年度 <select id="mtYear">${years.map((y) => opt(y, `${y}年`, meetingState.rocYear)).join('')}</select></label>
     <label class="inline-check">身分類別 <select id="mtType">${opt('全部', '全部', meetingState.type)}${opt('照顧服務員', '照顧服務員', meetingState.type)}${opt('居家服務督導員', '居家服務督導員', meetingState.type)}</select></label>
@@ -5542,7 +5547,7 @@ function drawMeetingAttendanceBody(box, roster, map) {
         ${Array.from({ length: 12 }, (_, i) => {
           const m = i + 1;
           const rec = map.get(`${p.ptype === 'staff' ? 's' : 'c'}${p.id}|${m}`);
-          return `<td><button type="button" class="link mtcell" data-ptype="${p.ptype}" data-id="${p.id}" data-m="${m}" style="text-decoration:none">${meetingStatusTag(rec)}</button></td>`;
+          return `<td>${canEdit ? `<button type="button" class="link mtcell" data-ptype="${p.ptype}" data-id="${p.id}" data-m="${m}" style="text-decoration:none">${meetingStatusTag(rec)}</button>` : meetingStatusTag(rec)}</td>`;
         }).join('')}
         <td class="num" style="font-weight:700">${total}</td>
       </tr>`;
