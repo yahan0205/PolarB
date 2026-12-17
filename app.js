@@ -356,6 +356,7 @@ function drawNav() {
     ['cases', '#/cases', '個案清單', /^#\/cases/],
     ['report', '#/report', '派案紀錄', /^#\/report/],
     ['visitaudit', '#/visitaudit', '家電訪稽核', /^#\/visitaudit/],
+    ['meeting', '#/meeting', '月會出席統計', /^#\/meeting/],
     ['todos', '#/todos', `待辦事項${pendingMyTodos ? `<span class="badge-n">${pendingMyTodos}</span>` : ''}`, /^#\/todos/],
     ['cgaudit', '#/cgaudit', '居服員稽核', /^#\/cgaudit/],
     ['cgsup', '#/cgsup', '個督檢核', /^#\/cgsup/],
@@ -420,6 +421,7 @@ async function render() {
     else if (h === '#/judge' && canSeePage('judge')) await viewJudge();
     else if (h === '#/synclog' && canSeePage('synclog')) await viewSyncLog();
     else if (h === '#/visitaudit' && canSeePage('visitaudit')) await viewVisitAudit();
+    else if (h === '#/meeting' && canSeePage('meeting')) await viewMeetingAttendance();
     else if (h === '#/todos' && canSeePage('todos')) await viewTodos();
     else if (h === '#/cgaudit' && canSeePage('cgaudit')) await viewCaregiverAuditList();
     else if ((m = h.match(/^#\/cgaudit\/(\d+)$/)) && canSeePage('cgaudit')) await viewCaregiverAuditDetail(Number(m[1]));
@@ -4176,7 +4178,7 @@ async function viewAdmin(tab) {
 // 兩邊都要記得加。
 const PAGE_LIST = [
   { key: 'inquiries', label: '問案' }, { key: 'cases', label: '個案清單' }, { key: 'report', label: '派案紀錄' },
-  { key: 'stats', label: '統計' }, { key: 'visitaudit', label: '家電訪稽核' }, { key: 'todos', label: '待辦事項' },
+  { key: 'stats', label: '統計' }, { key: 'visitaudit', label: '家電訪稽核' }, { key: 'meeting', label: '月會出席統計' }, { key: 'todos', label: '待辦事項' },
   { key: 'cgaudit', label: '居服員稽核' }, { key: 'cgsup', label: '個督檢核' }, { key: 'judge', label: '拒案判定' },
   { key: 'synclog', label: '同步紀錄' }, { key: 'admin', label: '管理' }, { key: 'reports', label: '報表中心' },
 ];
@@ -5469,6 +5471,119 @@ async function drawReportB72(box) {
     });
     download(`家電訪稽核總表_${st.rocYear}年.csv`, lines);
   };
+}
+
+/* ================= 月會出席統計 =================
+   員工名單不另外建表、即時從 caregivers + staff 兜出來（跟居服員/居督主檔同一份），
+   這張表只存「某人某月的出席狀態」（meeting_attendance，見 sql/46_meeting_attendance.sql）；
+   員工清單有誰，這裡就會有誰的一列，新進人員自動出現，不用額外維護名單。
+   「居家服務督導員」用跟全站其他頁面一致的判定方式（role !== 'clerk' 且有設定 region），
+   不是只看 role 字面值，兼職帶案的管理者（陳冠文、邱羿綺之類）也要算進去。 */
+const MEETING_STATUSES = ['出席', '請假', '離職', '未到職', '留停', '其他'];
+const meetingState = { rocYear: thisRocYearNow, type: '全部', status: '全部', q: '' };
+function meetingRoster() {
+  const cgRows = L.cg.map((c) => ({ ptype: 'cg', id: c.id, code: c.code, name: c.name, region: c.region, active: c.active, roleLabel: '照顧服務員' }));
+  const supRows = L.staff.filter((s) => s.role !== 'clerk' && s.region)
+    .map((s) => ({ ptype: 'staff', id: s.id, code: s.code, name: s.name, region: s.region, active: s.active, roleLabel: '居家服務督導員' }));
+  return [...cgRows, ...supRows];
+}
+async function viewMeetingAttendance() {
+  $('#main').innerHTML = '<p class="muted">載入中…</p>';
+  const roster = meetingRoster();
+  const rows = await db.all('meeting_attendance', { roc_year: `eq.${meetingState.rocYear}` });
+  const map = new Map(rows.map((r) => [`${r.staff_id ? `s${r.staff_id}` : `c${r.caregiver_id}`}|${r.roc_month}`, r]));
+  drawMeetingAttendance($('#main'), roster, map);
+}
+const meetingStatusTag = (rec) => {
+  if (!rec) return '<span class="faint">—</span>';
+  const cls = rec.status === '出席' ? 's-問案中' : rec.status === '離職' ? 'r-拒絕' : '';
+  return `<span class="st ${cls}">${esc(rec.status)}</span>`;
+};
+function drawMeetingAttendance(box, roster, map) {
+  const years = []; for (let y = thisRocYearNow + 1; y >= 114; y--) years.push(y);
+  const q = meetingState.q.trim().toLowerCase();
+  const shown = roster.filter((p) => (meetingState.type === '全部' || p.roleLabel === meetingState.type)
+    && (meetingState.status === '全部' || (meetingState.status === '在職' ? p.active : !p.active))
+    && (!q || [p.name, p.code].some((x) => (x || '').toLowerCase().includes(q))))
+    .sort((a, b) => (a.code || 'zz').localeCompare(b.code || 'zz', undefined, { numeric: true }));
+  const monthCount = Array.from({ length: 12 }, () => 0);
+  for (const p of roster) {
+    for (let m = 1; m <= 12; m++) {
+      if (map.get(`${p.ptype === 'staff' ? 's' : 'c'}${p.id}|${m}`)?.status === '出席') monthCount[m - 1]++;
+    }
+  }
+  box.innerHTML = `
+  <div class="head"><div><h1>月會出席統計</h1><div class="muted small" style="margin-top:4px">點月份格子登錄居服員月會暨團督的出席狀況；名單跟著「居服員」「居督」主檔自動更新，新進人員會自動出現。</div></div></div>
+  <div class="card filters" style="margin-bottom:10px">
+    <label class="inline-check">民國年度 <select id="mtYear">${years.map((y) => opt(y, `${y}年`, meetingState.rocYear)).join('')}</select></label>
+    <label class="inline-check">身分類別 <select id="mtType">${opt('全部', '全部', meetingState.type)}${opt('照顧服務員', '照顧服務員', meetingState.type)}${opt('居家服務督導員', '居家服務督導員', meetingState.type)}</select></label>
+    <label class="inline-check">在職狀態 <select id="mtStatus">${opt('全部', '全部', meetingState.status)}${opt('在職', '在職', meetingState.status)}${opt('已離職', '已離職', meetingState.status)}</select></label>
+    <input type="search" class="grow" id="mtQ" placeholder="搜尋姓名、員編" value="${esc(meetingState.q)}">
+  </div>
+  <div class="muted small" style="margin-bottom:8px">共 ${shown.length} 人</div>
+  <div class="tbox"><table class="t" style="min-width:1100px">
+    <thead><tr><th>員編</th><th>姓名</th><th>身分</th>${Array.from({ length: 12 }, (_, i) => `<th>${i + 1}月</th>`).join('')}<th>本年出席次數</th></tr></thead>
+    <tbody>${shown.map((p) => {
+      const total = Array.from({ length: 12 }, (_, i) => map.get(`${p.ptype === 'staff' ? 's' : 'c'}${p.id}|${i + 1}`)).filter((r) => r?.status === '出席').length;
+      return `<tr${p.active ? '' : ' style="opacity:.6"'}>
+        <td class="nowrap">${esc(p.code || '')}</td><td class="nowrap">${esc(p.name)}${p.active ? '' : '<span class="small muted">（離職）</span>'}</td><td class="nowrap">${esc(p.roleLabel)}</td>
+        ${Array.from({ length: 12 }, (_, i) => {
+          const m = i + 1;
+          const rec = map.get(`${p.ptype === 'staff' ? 's' : 'c'}${p.id}|${m}`);
+          return `<td><button type="button" class="link mtcell" data-ptype="${p.ptype}" data-id="${p.id}" data-m="${m}" style="text-decoration:none">${meetingStatusTag(rec)}</button></td>`;
+        }).join('')}
+        <td class="num" style="font-weight:700">${total}</td>
+      </tr>`;
+    }).join('') || `<tr><td colspan="16" class="empty">沒有符合的人員</td></tr>`}</tbody>
+    <tfoot><tr><td colspan="3" class="small muted">每月出席人數（全員，不受上方篩選影響）</td>${monthCount.map((n) => `<td class="num small muted">${n}</td>`).join('')}<td></td></tr></tfoot>
+  </table></div>`;
+  $('#mtYear', box).onchange = (e) => { meetingState.rocYear = Number(e.target.value); viewMeetingAttendance(); };
+  $('#mtType', box).onchange = (e) => { meetingState.type = e.target.value; drawMeetingAttendance(box, roster, map); };
+  $('#mtStatus', box).onchange = (e) => { meetingState.status = e.target.value; drawMeetingAttendance(box, roster, map); };
+  $('#mtQ', box).oninput = (e) => { meetingState.q = e.target.value; drawMeetingAttendance(box, roster, map); };
+  $$('.mtcell', box).forEach((btn) => {
+    btn.onclick = () => {
+      const p = roster.find((x) => x.ptype === btn.dataset.ptype && String(x.id) === btn.dataset.id);
+      const m = Number(btn.dataset.m);
+      const key = `${p.ptype === 'staff' ? 's' : 'c'}${p.id}|${m}`;
+      openMeetingCellModal(p, m, key, map, () => drawMeetingAttendance(box, roster, map));
+    };
+  });
+}
+function openMeetingCellModal(p, month, key, map, onSaved) {
+  const rec = map.get(key);
+  modal(`<h2>${esc(p.name)}　${meetingState.rocYear}年${month}月</h2>
+    <p class="small muted" style="margin:4px 0 10px">${esc(p.code || '')}　${esc(p.roleLabel)}</p>
+    <form class="stack" id="mform">
+      <label class="f">出席狀況 <select name="status">${opt('', '（尚未登錄）', rec?.status || '')}${MEETING_STATUSES.map((s) => opt(s, s, rec?.status || '')).join('')}</select></label>
+      <label class="f">備註<textarea name="note" style="min-height:60px" placeholder="例：請假事由、離職日期">${esc(rec?.note || '')}</textarea></label>
+      ${rec ? `<p class="small muted" style="margin:0">最後更新：${esc(rec.updated_by_name || '')} ${fmtTime(rec.updated_at)}</p>` : ''}
+      <div class="acts">${rec ? '<button type="button" class="link" style="color:var(--bad);margin-right:auto" data-clear>清除紀錄</button>' : ''}<button type="button" class="btn" data-no>關閉</button><button type="submit" class="btn primary">儲存</button></div>
+    </form>`,
+    (m, close) => {
+      $('[data-no]', m).onclick = close;
+      if (rec) $('[data-clear]', m).onclick = async () => {
+        close();
+        const ok = await confirmBox('確定要清除這筆出席紀錄嗎？', '清除', true);
+        if (ok) {
+          try { await db.remove('meeting_attendance', rec.id); map.delete(key); toast('已清除'); onSaved(); } catch (e) { toast(e.message, true); openMeetingCellModal(p, month, key, map, onSaved); }
+        } else openMeetingCellModal(p, month, key, map, onSaved);
+      };
+      $('#mform', m).onsubmit = async (e) => {
+        e.preventDefault();
+        const status = e.target.status.value;
+        if (!status) { toast('請選擇出席狀況', true); return; }
+        const note = e.target.note.value.trim() || null;
+        const btn = $('button[type=submit]', m); btn.disabled = true;
+        try {
+          const patch = { roc_year: meetingState.rocYear, roc_month: month, status, note, updated_by_name: me.name };
+          if (p.ptype === 'staff') patch.staff_id = p.id; else patch.caregiver_id = p.id;
+          const saved = await db.upsert('meeting_attendance', patch, 'person_key,roc_year,roc_month');
+          map.set(key, saved);
+          toast('已儲存'); close(); onSaved();
+        } catch (e2) { toast(e2.message, true); btn.disabled = false; }
+      };
+    });
 }
 
 /* ================= 啟動 ================= */
