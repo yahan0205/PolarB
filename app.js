@@ -5493,7 +5493,7 @@ async function drawReportB72(box) {
    「居家服務督導員」用跟全站其他頁面一致的判定方式（role !== 'clerk' 且有設定 region），
    不是只看 role 字面值，兼職帶案的管理者（陳冠文、邱羿綺之類）也要算進去。 */
 const MEETING_STATUSES = ['出席', '請假', '離職', '未到職', '留停', '其他'];
-const meetingState = { rocYear: thisRocYearNow, type: '全部', status: '全部', q: '' };
+const meetingState = { rocYear: thisRocYearNow, type: '全部', status: '全部', q: '', regions: [...REGIONS] };
 function meetingRoster() {
   const cgRows = L.cg.map((c) => ({ ptype: 'cg', id: c.id, code: c.code, name: c.name, region: c.region, active: c.active, roleLabel: '照顧服務員' }));
   const supRows = L.staff.filter((s) => s.role !== 'clerk' && s.region)
@@ -5521,6 +5521,7 @@ function drawMeetingAttendanceBody(box, roster, map) {
   const q = meetingState.q.trim().toLowerCase();
   const shown = roster.filter((p) => (meetingState.type === '全部' || p.roleLabel === meetingState.type)
     && (meetingState.status === '全部' || (meetingState.status === '在職' ? p.active : !p.active))
+    && meetingState.regions.includes(p.region)
     && (!q || [p.name, p.code].some((x) => (x || '').toLowerCase().includes(q))))
     .sort((a, b) => (a.code || 'zz').localeCompare(b.code || 'zz', undefined, { numeric: true }));
   const monthCount = Array.from({ length: 12 }, () => 0);
@@ -5535,6 +5536,7 @@ function drawMeetingAttendanceBody(box, roster, map) {
     <label class="inline-check">民國年度 <select id="mtYear">${years.map((y) => opt(y, `${y}年`, meetingState.rocYear)).join('')}</select></label>
     <label class="inline-check">身分類別 <select id="mtType">${opt('全部', '全部', meetingState.type)}${opt('照顧服務員', '照顧服務員', meetingState.type)}${opt('居家服務督導員', '居家服務督導員', meetingState.type)}</select></label>
     <label class="inline-check">在職狀態 <select id="mtStatus">${opt('全部', '全部', meetingState.status)}${opt('在職', '在職', meetingState.status)}${opt('已離職', '已離職', meetingState.status)}</select></label>
+    ${REGIONS.map((r) => `<label class="inline-check"><input type="checkbox" class="mtregion" value="${esc(r)}" ${meetingState.regions.includes(r) ? 'checked' : ''}>${esc(r)}</label>`).join('')}
     <input type="search" class="grow" id="mtQ" placeholder="搜尋姓名、員編" value="${esc(meetingState.q)}">
   </div>
   <div class="muted small" style="margin-bottom:8px">共 ${shown.length} 人</div>
@@ -5552,12 +5554,19 @@ function drawMeetingAttendanceBody(box, roster, map) {
         <td class="num" style="font-weight:700">${total}</td>
       </tr>`;
     }).join('') || `<tr><td colspan="16" class="empty">沒有符合的人員</td></tr>`}</tbody>
-    <tfoot><tr><td colspan="3" class="small muted">每月出席人數（全員，不受上方篩選影響）</td>${monthCount.map((n) => `<td class="num small muted">${n}</td>`).join('')}<td></td></tr></tfoot>
-  </table></div>`;
+    <tfoot><tr><td class="nowrap"></td><td class="nowrap"></td><td class="small muted nowrap">合計(1)</td>${monthCount.map((n) => `<td class="num small muted">${n}</td>`).join('')}<td></td></tr></tfoot>
+  </table></div>
+  <p class="small muted" style="margin:6px 0 0">(1) 每月出席人數：全體在職＋離職人員，不受上方篩選影響</p>`;
   $('#mtYear', box).onchange = (e) => { meetingState.rocYear = Number(e.target.value); drawMeetingAttendance(box); };
   $('#mtType', box).onchange = (e) => { meetingState.type = e.target.value; drawMeetingAttendanceBody(box, roster, map); };
   $('#mtStatus', box).onchange = (e) => { meetingState.status = e.target.value; drawMeetingAttendanceBody(box, roster, map); };
   $('#mtQ', box).oninput = (e) => { meetingState.q = e.target.value; drawMeetingAttendanceBody(box, roster, map); };
+  $$('.mtregion', box).forEach((cb) => {
+    cb.onchange = () => {
+      meetingState.regions = $$('.mtregion', box).filter((x) => x.checked).map((x) => x.value);
+      drawMeetingAttendanceBody(box, roster, map);
+    };
+  });
   $$('.mtcell', box).forEach((btn) => {
     btn.onclick = () => {
       const p = roster.find((x) => x.ptype === btn.dataset.ptype && String(x.id) === btn.dataset.id);
