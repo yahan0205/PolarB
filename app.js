@@ -356,7 +356,6 @@ function drawNav() {
     ['cases', '#/cases', '個案清單', /^#\/cases/],
     ['report', '#/report', '派案紀錄', /^#\/report/],
     ['visitaudit', '#/visitaudit', '家電訪稽核', /^#\/visitaudit/],
-    ['meeting', '#/meeting', '月會出席統計', /^#\/meeting/],
     ['todos', '#/todos', `待辦事項${pendingMyTodos ? `<span class="badge-n">${pendingMyTodos}</span>` : ''}`, /^#\/todos/],
     ['cgaudit', '#/cgaudit', '居服員稽核', /^#\/cgaudit/],
     ['cgsup', '#/cgsup', '個督檢核', /^#\/cgsup/],
@@ -421,7 +420,6 @@ async function render() {
     else if (h === '#/judge' && canSeePage('judge')) await viewJudge();
     else if (h === '#/synclog' && canSeePage('synclog')) await viewSyncLog();
     else if (h === '#/visitaudit' && canSeePage('visitaudit')) await viewVisitAudit();
-    else if (h === '#/meeting' && canSeePage('meeting')) await viewMeetingAttendance();
     else if (h === '#/todos' && canSeePage('todos')) await viewTodos();
     else if (h === '#/cgaudit' && canSeePage('cgaudit')) await viewCaregiverAuditList();
     else if ((m = h.match(/^#\/cgaudit\/(\d+)$/)) && canSeePage('cgaudit')) await viewCaregiverAuditDetail(Number(m[1]));
@@ -429,7 +427,7 @@ async function render() {
     else if ((m = h.match(/^#\/cgsup\/(\d+)$/)) && canSeePage('cgsup')) await viewCgSupervisionDetail(Number(m[1]));
     else if (h === '#/cases' && canSeePage('cases')) await viewCases();
     else if (h === '#/report' && canSeePage('report')) await viewReport();
-    else if ((m = h.match(/^#\/stats(?:\/(overview|monthly|reconciliation|edu_credit))?$/)) && canSeePage('stats')) await viewStats(m[1]);
+    else if ((m = h.match(/^#\/stats(?:\/(overview|monthly|reconciliation|edu_credit|meeting))?$/)) && canSeePage('stats')) await viewStats(m[1]);
     else if (h === '#/reports' && canSeePage('reports')) await viewReportCenter();
     else if (h === '#/admin/rotation' && isAdmin()) await viewRotationAdmin();
     else if ((m = h.match(/^#\/admin(?:\/(\w+))?$/)) && canSeePage('admin')) await viewAdmin(m[1] || 'units');
@@ -1486,7 +1484,7 @@ function download(name, lines) {
 
 /* ================= 統計 ================= */
 // 跟導覽列「統計」下拉選單共用同一份分頁設定，兩邊永遠一致（比照 ADMIN_GROUPS）。
-const STATS_TABS = [['overview', '派案統計'], ['monthly', '每月個案數統計'], ['reconciliation', '核銷比對'], ['edu_credit', '教育訓練積分稽核']];
+const STATS_TABS = [['overview', '派案統計'], ['monthly', '每月個案數統計'], ['reconciliation', '核銷比對'], ['edu_credit', '教育訓練積分稽核'], ['meeting', '月會出席統計']];
 const statState = { year: new Date().getFullYear() - 1911, region: '全部', sub: 'overview' };
 async function viewStats(sub) {
   if (sub) statState.sub = sub;
@@ -1499,6 +1497,7 @@ async function viewStats(sub) {
   if (statState.sub === 'monthly') await drawMonthlyCaseStats(box);
   else if (statState.sub === 'reconciliation') await drawReconciliation(box);
   else if (statState.sub === 'edu_credit') await drawEduCredit(box);
+  else if (statState.sub === 'meeting') await drawMeetingAttendance(box);
   else await drawStatsOverview(box);
 }
 
@@ -4178,7 +4177,7 @@ async function viewAdmin(tab) {
 // 兩邊都要記得加。
 const PAGE_LIST = [
   { key: 'inquiries', label: '問案' }, { key: 'cases', label: '個案清單' }, { key: 'report', label: '派案紀錄' },
-  { key: 'stats', label: '統計' }, { key: 'visitaudit', label: '家電訪稽核' }, { key: 'meeting', label: '月會出席統計' }, { key: 'todos', label: '待辦事項' },
+  { key: 'stats', label: '統計' }, { key: 'visitaudit', label: '家電訪稽核' }, { key: 'todos', label: '待辦事項' },
   { key: 'cgaudit', label: '居服員稽核' }, { key: 'cgsup', label: '個督檢核' }, { key: 'judge', label: '拒案判定' },
   { key: 'synclog', label: '同步紀錄' }, { key: 'admin', label: '管理' }, { key: 'reports', label: '報表中心' },
 ];
@@ -5487,19 +5486,19 @@ function meetingRoster() {
     .map((s) => ({ ptype: 'staff', id: s.id, code: s.code, name: s.name, region: s.region, active: s.active, roleLabel: '居家服務督導員' }));
   return [...cgRows, ...supRows];
 }
-async function viewMeetingAttendance() {
-  $('#main').innerHTML = '<p class="muted">載入中…</p>';
+async function drawMeetingAttendance(box) {
+  box.innerHTML = '<p class="muted">載入中…</p>';
   const roster = meetingRoster();
   const rows = await db.all('meeting_attendance', { roc_year: `eq.${meetingState.rocYear}` });
   const map = new Map(rows.map((r) => [`${r.staff_id ? `s${r.staff_id}` : `c${r.caregiver_id}`}|${r.roc_month}`, r]));
-  drawMeetingAttendance($('#main'), roster, map);
+  drawMeetingAttendanceBody(box, roster, map);
 }
 const meetingStatusTag = (rec) => {
   if (!rec) return '<span class="faint">—</span>';
   const cls = rec.status === '出席' ? 's-問案中' : rec.status === '離職' ? 'r-拒絕' : '';
   return `<span class="st ${cls}">${esc(rec.status)}</span>`;
 };
-function drawMeetingAttendance(box, roster, map) {
+function drawMeetingAttendanceBody(box, roster, map) {
   const years = []; for (let y = thisRocYearNow + 1; y >= 114; y--) years.push(y);
   const q = meetingState.q.trim().toLowerCase();
   const shown = roster.filter((p) => (meetingState.type === '全部' || p.roleLabel === meetingState.type)
@@ -5513,7 +5512,7 @@ function drawMeetingAttendance(box, roster, map) {
     }
   }
   box.innerHTML = `
-  <div class="head"><div><h1>月會出席統計</h1><div class="muted small" style="margin-top:4px">點月份格子登錄居服員月會暨團督的出席狀況；名單跟著「居服員」「居督」主檔自動更新，新進人員會自動出現。</div></div></div>
+  <p class="muted small" style="margin:0 0 10px">點月份格子登錄居服員月會暨團督的出席狀況；名單跟著「居服員」「居督」主檔自動更新，新進人員會自動出現。</p>
   <div class="card filters" style="margin-bottom:10px">
     <label class="inline-check">民國年度 <select id="mtYear">${years.map((y) => opt(y, `${y}年`, meetingState.rocYear)).join('')}</select></label>
     <label class="inline-check">身分類別 <select id="mtType">${opt('全部', '全部', meetingState.type)}${opt('照顧服務員', '照顧服務員', meetingState.type)}${opt('居家服務督導員', '居家服務督導員', meetingState.type)}</select></label>
@@ -5537,16 +5536,16 @@ function drawMeetingAttendance(box, roster, map) {
     }).join('') || `<tr><td colspan="16" class="empty">沒有符合的人員</td></tr>`}</tbody>
     <tfoot><tr><td colspan="3" class="small muted">每月出席人數（全員，不受上方篩選影響）</td>${monthCount.map((n) => `<td class="num small muted">${n}</td>`).join('')}<td></td></tr></tfoot>
   </table></div>`;
-  $('#mtYear', box).onchange = (e) => { meetingState.rocYear = Number(e.target.value); viewMeetingAttendance(); };
-  $('#mtType', box).onchange = (e) => { meetingState.type = e.target.value; drawMeetingAttendance(box, roster, map); };
-  $('#mtStatus', box).onchange = (e) => { meetingState.status = e.target.value; drawMeetingAttendance(box, roster, map); };
-  $('#mtQ', box).oninput = (e) => { meetingState.q = e.target.value; drawMeetingAttendance(box, roster, map); };
+  $('#mtYear', box).onchange = (e) => { meetingState.rocYear = Number(e.target.value); drawMeetingAttendance(box); };
+  $('#mtType', box).onchange = (e) => { meetingState.type = e.target.value; drawMeetingAttendanceBody(box, roster, map); };
+  $('#mtStatus', box).onchange = (e) => { meetingState.status = e.target.value; drawMeetingAttendanceBody(box, roster, map); };
+  $('#mtQ', box).oninput = (e) => { meetingState.q = e.target.value; drawMeetingAttendanceBody(box, roster, map); };
   $$('.mtcell', box).forEach((btn) => {
     btn.onclick = () => {
       const p = roster.find((x) => x.ptype === btn.dataset.ptype && String(x.id) === btn.dataset.id);
       const m = Number(btn.dataset.m);
       const key = `${p.ptype === 'staff' ? 's' : 'c'}${p.id}|${m}`;
-      openMeetingCellModal(p, m, key, map, () => drawMeetingAttendance(box, roster, map));
+      openMeetingCellModal(p, m, key, map, () => drawMeetingAttendanceBody(box, roster, map));
     };
   });
 }
