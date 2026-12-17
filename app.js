@@ -371,7 +371,8 @@ function drawNav() {
   // 跟管理頁面內部的分頁列共用同一份 ADMIN_GROUPS，兩邊永遠一致。
   const navHtml = ([key, href, label, re]) => {
     if (key === 'stats') {
-      const itemsHtml = `<div class="nav-dropdown-group">${STATS_TABS.map(([k, l]) => `<a href="#/stats/${k}">${esc(l)}</a>`).join('')}</div>`;
+      const visibleTabs = STATS_TABS.filter(([k]) => canSeePage(`stats_${k}`));
+      const itemsHtml = `<div class="nav-dropdown-group">${visibleTabs.map(([k, l]) => `<a href="#/stats/${k}">${esc(l)}</a>`).join('')}</div>`;
       return `<span class="nav-dropdown"><a href="${href}" class="${re.test(h) ? 'on' : ''}">${label}</a><div class="nav-dropdown-menu">${itemsHtml}</div></span>`;
     }
     if (key !== 'admin') return `<a href="${href}" class="${re.test(h) ? 'on' : ''}">${label}</a>`;
@@ -1488,13 +1489,20 @@ const STATS_TABS = [['overview', '派案統計'], ['monthly', '每月個案數�
 const statState = { year: new Date().getFullYear() - 1911, region: '全部', sub: 'overview' };
 async function viewStats(sub) {
   if (sub) statState.sub = sub;
+  // 每個子頁籤各自有獨立的頁面權限（stats_overview／stats_monthly／…，見「頁面權限」
+  // 管理頁），跟「統計」這個主項目的可見性（整個導覽列看不看得到）分開控制。網址或
+  // 導覽列點到一個目前角色沒權限的子頁籤時，自動退到第一個有權限的子頁籤；一個都
+  // 沒有的話顯示提示，不要悄悄顯示成「派案統計」讓人誤以為那就是有開放的頁面。
+  const visibleTabs = STATS_TABS.filter(([k]) => canSeePage(`stats_${k}`));
+  if (!visibleTabs.some(([k]) => k === statState.sub)) statState.sub = visibleTabs[0]?.[0] || null;
   $('#main').innerHTML = `
   <div class="head"><h1>統計</h1></div>
-  <div class="seg" role="group" aria-label="統計子頁籤" style="margin-bottom:16px">${STATS_TABS.map(([k, l]) => `<button type="button" data-statsub="${k}" class="${statState.sub === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+  <div class="seg" role="group" aria-label="統計子頁籤" style="margin-bottom:16px">${visibleTabs.map(([k, l]) => `<button type="button" data-statsub="${k}" class="${statState.sub === k ? 'on' : ''}">${l}</button>`).join('')}</div>
   <div id="stats-body"><p class="muted">載入中…</p></div>`;
   $$('[data-statsub]').forEach((b) => (b.onclick = () => { location.hash = `#/stats/${b.dataset.statsub}`; }));
   const box = $('#stats-body');
-  if (statState.sub === 'monthly') await drawMonthlyCaseStats(box);
+  if (!statState.sub) box.innerHTML = '<div class="card empty">目前的角色沒有任何「統計」子頁籤的權限，請聯絡管理者到「頁面權限」調整。</div>';
+  else if (statState.sub === 'monthly') await drawMonthlyCaseStats(box);
   else if (statState.sub === 'reconciliation') await drawReconciliation(box);
   else if (statState.sub === 'edu_credit') await drawEduCredit(box);
   else if (statState.sub === 'meeting') await drawMeetingAttendance(box);
@@ -4175,9 +4183,14 @@ async function viewAdmin(tab) {
 // （只有管理者能刪帳號、只有主任能跨區編輯那些，繼續維持原樣，不受這裡影響）。
 // PAGE_LIST 要跟 drawNav()／render() 路由裡用的 page_key 保持一致，新增頁面時
 // 兩邊都要記得加。
+// 「統計」的子頁籤（STATS_TABS）各自再用 stats_<key> 這個 page_key 獨立開關，跟
+// 「統計」本身（整個導覽列看不看得到）分開控制——見 drawNav()／viewStats() 裡的
+// canSeePage(`stats_${k}`)。STATS_TABS 新增子頁籤時這裡也要跟著加一行。
 const PAGE_LIST = [
   { key: 'inquiries', label: '問案' }, { key: 'cases', label: '個案清單' }, { key: 'report', label: '派案紀錄' },
-  { key: 'stats', label: '統計' }, { key: 'visitaudit', label: '家電訪稽核' }, { key: 'todos', label: '待辦事項' },
+  { key: 'stats', label: '統計' },
+  ...STATS_TABS.map(([k, l]) => ({ key: `stats_${k}`, label: `統計－${l}` })),
+  { key: 'visitaudit', label: '家電訪稽核' }, { key: 'todos', label: '待辦事項' },
   { key: 'cgaudit', label: '居服員稽核' }, { key: 'cgsup', label: '個督檢核' }, { key: 'judge', label: '拒案判定' },
   { key: 'synclog', label: '同步紀錄' }, { key: 'admin', label: '管理' }, { key: 'reports', label: '報表中心' },
 ];
