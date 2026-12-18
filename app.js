@@ -379,6 +379,10 @@ function drawNav() {
       const itemsHtml = `<div class="nav-dropdown-group">${visibleTabs.map(([k, l]) => `<a href="#/stats/${k}">${esc(l)}</a>`).join('')}</div>`;
       return `<span class="nav-dropdown"><a href="${href}" class="${re.test(h) ? 'on' : ''}">${label}</a><div class="nav-dropdown-menu">${itemsHtml}</div></span>`;
     }
+    if (key === 'reports') {
+      const itemsHtml = `<div class="nav-dropdown-group">${REPORT_TABS.map(([k, l]) => `<a href="#/reports/${k}">${esc(l)}</a>`).join('')}</div>`;
+      return `<span class="nav-dropdown"><a href="${href}" class="${re.test(h) ? 'on' : ''}">${label}</a><div class="nav-dropdown-menu">${itemsHtml}</div></span>`;
+    }
     if (key !== 'admin') return `<a href="${href}" class="${re.test(h) ? 'on' : ''}">${label}</a>`;
     const groupsHtml = ADMIN_GROUPS.map((g) => {
       const keys = g.keys.filter((k) => k !== 'rotation' || isAdmin());
@@ -433,7 +437,7 @@ async function render() {
     else if (h === '#/cases' && canSeePage('cases')) await viewCases();
     else if (h === '#/report' && canSeePage('report')) await viewReport();
     else if ((m = h.match(/^#\/stats(?:\/(overview|monthly|reconciliation|edu_credit|meeting))?$/)) && canSeePage('stats')) await viewStats(m[1]);
-    else if (h === '#/reports' && canSeePage('reports')) await viewReportCenter();
+    else if ((m = h.match(/^#\/reports(?:\/(a3|a11|b72))?$/)) && canSeePage('reports')) await viewReportCenter(m[1]);
     else if (h === '#/admin/rotation' && isAdmin()) await viewRotationAdmin();
     else if ((m = h.match(/^#\/admin(?:\/(\w+))?$/)) && canSeePage('admin')) await viewAdmin(m[1] || 'units');
     else main.innerHTML = '<div class="card empty">找不到這個頁面。<a href="#/">回問案列表</a></div>';
@@ -1490,6 +1494,10 @@ function download(name, lines) {
 /* ================= 統計 ================= */
 // 跟導覽列「統計」下拉選單共用同一份分頁設定，兩邊永遠一致（比照 ADMIN_GROUPS）。
 const STATS_TABS = [['overview', '派案統計'], ['monthly', '每月個案數統計'], ['reconciliation', '核銷比對'], ['edu_credit', '教育訓練積分稽核'], ['meeting', '月會出席統計']];
+// 跟 STATS_TABS 同一個用途：導覽列（drawNav）跟頁面內的子分頁（viewReportCenter）
+// 共用這份清單，兩邊才會永遠一致。報表中心不像「統計」有逐分頁的頁面權限，
+// 三份報表都跟著 'reports' 這一個 page_key 走。
+const REPORT_TABS = [['a3', 'A3 個督檢核'], ['a11', 'A11 派案紀錄'], ['b72', 'B7-2 家電訪總表']];
 const statState = { year: new Date().getFullYear() - 1911, region: '全部', sub: 'overview' };
 async function viewStats(sub) {
   if (sub) statState.sub = sub;
@@ -5326,14 +5334,15 @@ function openCgSupRecordModal(cg, prefill, afterDone) {
    家電訪稽核），這裡只是依評鑑期間把它們彙總成可以匯出的總表，盡量重用既有
    函式，不重算一次。 */
 let reportCenterState = { sub: 'a3' };
-async function viewReportCenter() {
+async function viewReportCenter(sub) {
+  if (sub) reportCenterState.sub = sub;
   $('#main').innerHTML = `
   <div class="head"><div><h1>報表中心</h1><div class="muted small" style="margin-top:4px">彙總既有資料，產製評鑑用報表，可匯出 Excel（CSV）。</div></div></div>
   <div class="filters">
-    <div class="seg" role="group" aria-label="報表分頁">${[['a3', 'A3 個督檢核'], ['a11', 'A11 派案紀錄'], ['b72', 'B7-2 家電訪總表']].map(([k, l]) => `<button type="button" data-rcsub="${k}" class="${reportCenterState.sub === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <div class="seg" role="group" aria-label="報表分頁">${REPORT_TABS.map(([k, l]) => `<button type="button" data-rcsub="${k}" class="${reportCenterState.sub === k ? 'on' : ''}">${l}</button>`).join('')}</div>
   </div>
   <div id="rc-body"><p class="muted">載入中…</p></div>`;
-  $$('[data-rcsub]').forEach((b) => (b.onclick = () => { reportCenterState.sub = b.dataset.rcsub; drawReportCenterBody($('#rc-body')); }));
+  $$('[data-rcsub]').forEach((b) => (b.onclick = () => { location.hash = `#/reports/${b.dataset.rcsub}`; }));
   await drawReportCenterBody($('#rc-body'));
 }
 async function drawReportCenterBody(box) {
