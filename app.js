@@ -437,7 +437,7 @@ async function render() {
     else if (h === '#/cases' && canSeePage('cases')) await viewCases();
     else if (h === '#/report' && canSeePage('report')) await viewReport();
     else if ((m = h.match(/^#\/stats(?:\/(overview|monthly|reconciliation|edu_credit|meeting))?$/)) && canSeePage('stats')) await viewStats(m[1]);
-    else if ((m = h.match(/^#\/reports(?:\/(a3|a11|b72))?$/)) && canSeePage('reports')) await viewReportCenter(m[1]);
+    else if ((m = h.match(/^#\/reports(?:\/(a3|a11|b72|meeting))?$/)) && canSeePage('reports')) await viewReportCenter(m[1]);
     else if (h === '#/admin/rotation' && isAdmin()) await viewRotationAdmin();
     else if ((m = h.match(/^#\/admin(?:\/(\w+))?$/)) && canSeePage('admin')) await viewAdmin(m[1] || 'units');
     else main.innerHTML = '<div class="card empty">找不到這個頁面。<a href="#/">回問案列表</a></div>';
@@ -1433,7 +1433,7 @@ async function viewJudge() {
 const repState = { year: new Date().getFullYear() - 1911, region: null };
 // 報表本體抽成共用函式：「派案紀錄」頁本身跟「報表中心」的 A11 分頁都呼叫這個，
 // 畫到各自傳入的 box 裡，state/redraw 由呼叫端決定，邏輯完全不重複一份。
-async function renderDispatchReport(box, state, redraw) {
+async function renderDispatchReport(box, state, redraw, exportBtn) {
   if (state.region === null) state.region = me.region || '淡水';
   const y = state.year + 1911;
   const rows = await db.all('matches_v', { contact_date: `gte.${y}-01-01`, and: `(contact_date.lte.${y}-12-31)`, order: 'contact_date,id' });
@@ -1455,8 +1455,8 @@ async function renderDispatchReport(box, state, redraw) {
   const mark = (m) => m.result === '接受' ? ['ok', 'v'] : m.result === '待回覆' ? ['wait', '?'] : m.judgement === 'V' ? ['bad', 'X'] : ['gray', 'X'];
   const years = []; for (let k = new Date().getFullYear() - 1911; k >= 114; k--) years.push(k);
   box.innerHTML = `
-  <div class="head"><div><h1>居服員派案紀錄</h1><div class="muted small" style="margin-top:4px">由媒合紀錄自動產生</div></div>
-    <div class="right"><button type="button" class="btn" id="csv">匯出 Excel（CSV）</button></div></div>
+  ${exportBtn ? '<div class="head" style="margin-bottom:0"><div><h2 style="margin:0">居服員派案紀錄</h2><div class="muted small" style="margin-top:4px">由媒合紀錄自動產生</div></div></div>'
+    : '<div class="head"><div><h1>居服員派案紀錄</h1><div class="muted small" style="margin-top:4px">由媒合紀錄自動產生</div></div><div class="right"><button type="button" class="btn" id="csv">匯出 Excel（CSV）</button></div></div>'}
   <div class="filters">
     <div class="seg" role="group" aria-label="區域">${['全部', ...REGIONS].map((r) => `<button type="button" data-region="${r}" class="${state.region === r ? 'on' : ''}">${r}</button>`).join('')}</div>
     <label class="inline-check">年度 <select id="ryear">${years.map((k) => opt(k, `${k} 年`, state.year)).join('')}</select></label>
@@ -1472,11 +1472,12 @@ async function renderDispatchReport(box, state, redraw) {
   </table></div>`;
   $$('[data-region]', box).forEach((b) => (b.onclick = () => { state.region = b.dataset.region; redraw(); }));
   $('#ryear', box).onchange = (e) => { state.year = Number(e.target.value); redraw(); };
-  $('#csv', box).onclick = () => {
+  const exportCsv = () => {
     const lines = [['員編', '居服員', ...Array.from({ length: 12 }, (_, i) => `${i + 1}月`), '接受', '拒絕', '拒案V']];
     groups.forEach((g) => lines.push([g.code || '', g.name, ...g.months.map((ms) => ms.map((m) => `${label(m)}(${mark(m)[1]})`).join('\n')), g.acc, g.rej, g.v]));
     download(`${state.year}年${state.region}居服員派案紀錄.csv`, lines);
   };
+  if (exportBtn) exportBtn.onclick = exportCsv; else $('#csv', box).onclick = exportCsv;
 }
 async function viewReport() {
   $('#main').innerHTML = '<div id="dispatch-report-box"></div>';
@@ -1497,7 +1498,7 @@ const STATS_TABS = [['overview', '派案統計'], ['monthly', '每月個案數�
 // 跟 STATS_TABS 同一個用途：導覽列（drawNav）跟頁面內的子分頁（viewReportCenter）
 // 共用這份清單，兩邊才會永遠一致。報表中心不像「統計」有逐分頁的頁面權限，
 // 三份報表都跟著 'reports' 這一個 page_key 走。
-const REPORT_TABS = [['a3', 'A3 個督檢核'], ['a11', 'A11 派案紀錄'], ['b72', 'B7-2 家電訪總表']];
+const REPORT_TABS = [['a3', 'A3 個督檢核'], ['a11', 'A11 派案紀錄'], ['b72', 'B7-2 家電訪總表'], ['meeting', 'A3 居服月會團督出席']];
 const statState = { year: new Date().getFullYear() - 1911, region: '全部', sub: 'overview' };
 async function viewStats(sub) {
   if (sub) statState.sub = sub;
@@ -5334,10 +5335,15 @@ function openCgSupRecordModal(cg, prefill, afterDone) {
    家電訪稽核），這裡只是依評鑑期間把它們彙總成可以匯出的總表，盡量重用既有
    函式，不重算一次。 */
 let reportCenterState = { sub: 'a3' };
+// 每個子報表原本各自在自己的區塊裡放「匯出 Excel」按鈕，位置跟著各報表的標題
+// 高度跑，切換分頁時按鈕會跳來跳去。統一改成固定在「報表中心」頁首右上角一顆
+// 按鈕，各子報表只負責把自己的匯出邏輯掛到這顆按鈕的 onclick 上（見 exportBtn
+// 參數），不再各自畫一顆按鈕。
 async function viewReportCenter(sub) {
   if (sub) reportCenterState.sub = sub;
   $('#main').innerHTML = `
-  <div class="head"><div><h1>報表中心</h1><div class="muted small" style="margin-top:4px">彙總既有資料，產製評鑑用報表，可匯出 Excel（CSV）。</div></div></div>
+  <div class="head"><div><h1>報表中心</h1><div class="muted small" style="margin-top:4px">彙總既有資料，產製評鑑用報表，可匯出 Excel（CSV）。</div></div>
+    <div class="right"><button type="button" class="btn" id="rc-export">匯出 Excel（CSV）</button></div></div>
   <div class="filters">
     <div class="seg" role="group" aria-label="報表分頁">${REPORT_TABS.map(([k, l]) => `<button type="button" data-rcsub="${k}" class="${reportCenterState.sub === k ? 'on' : ''}">${l}</button>`).join('')}</div>
   </div>
@@ -5346,9 +5352,11 @@ async function viewReportCenter(sub) {
   await drawReportCenterBody($('#rc-body'));
 }
 async function drawReportCenterBody(box) {
-  if (reportCenterState.sub === 'a11') await drawReportA11(box);
-  else if (reportCenterState.sub === 'b72') await drawReportB72(box);
-  else await drawReportA3(box);
+  const exportBtn = $('#rc-export');
+  if (reportCenterState.sub === 'a11') await renderDispatchReport(box, repState, () => drawReportCenterBody(box), exportBtn);
+  else if (reportCenterState.sub === 'b72') await drawReportB72(box, exportBtn);
+  else if (reportCenterState.sub === 'meeting') await drawReportMeetingAttendance(box, exportBtn);
+  else await drawReportA3(box, exportBtn);
 }
 
 /* ---- A3：個督檢核彙總報表 ---- */
@@ -5358,7 +5366,7 @@ let reportA3State = {
   fromY: thisRocYearNow - 1, fromM: new Date().getMonth() + 1,
   toY: thisRocYearNow, toM: new Date().getMonth() + 1,
 };
-async function drawReportA3(box) {
+async function drawReportA3(box, exportBtn) {
   box.innerHTML = '<p class="muted">載入中…</p>';
   let allSup;
   try { allSup = await db.all('caregiver_supervisions', {}); }
@@ -5395,8 +5403,7 @@ async function drawReportA3(box) {
   const months = Array.from({ length: 12 }, (_, i) => i + 1);
 
   box.innerHTML = `
-  <div class="head"><div><h2 style="margin:0">A3 個督檢核彙總</div><div class="muted small" style="margin-top:4px">依應辦月份列出期間內每一次個督的辦理狀況，確保有定期進行個督。</div></div>
-    <div class="right"><button type="button" class="btn" id="a3csv">匯出 Excel（CSV）</button></div></div>
+  <div class="head" style="margin-bottom:0"><div><h2 style="margin:0">A3 個督檢核彙總</h2><div class="muted small" style="margin-top:4px">依應辦月份列出期間內每一次個督的辦理狀況，確保有定期進行個督。</div></div></div>
   <div class="card filters" style="margin-bottom:16px">
     <div class="seg" role="group" aria-label="區域">${['全部', ...REGIONS].map((r) => `<button type="button" data-a3region="${r}" class="${st.region === r ? 'on' : ''}">${r}</button>`).join('')}</div>
     <label class="inline-check">自 <select id="a3fy">${years.map((k) => opt(k, `${k}年`, st.fromY)).join('')}</select><select id="a3fm">${months.map((k) => opt(k, `${k}月`, st.fromM)).join('')}</select></label>
@@ -5414,27 +5421,22 @@ async function drawReportA3(box) {
       <td class="nowrap">${esc(r.code)}</td><td>${esc(r.name)}</td><td>${esc(r.region)}</td><td>第 ${r.seq} 次</td><td class="nowrap">${r.dueBy}</td><td>${esc(r.status)}</td>
       <td>${r.paperSubmitted === null ? '' : r.paperSubmitted ? '✓' : '✗'}</td></tr>`).join('') || '<tr><td colspan="7" class="empty">這個區域與期間沒有符合的個督紀錄</td></tr>'}</tbody>
   </table></div>`;
-  $$('[data-a3region]', box).forEach((b) => (b.onclick = () => { st.region = b.dataset.a3region; drawReportA3(box); }));
-  $('#a3Resigned', box).onchange = (e) => { st.showResigned = e.target.checked; drawReportA3(box); };
-  $('#a3fy', box).onchange = (e) => { st.fromY = Number(e.target.value); drawReportA3(box); };
-  $('#a3fm', box).onchange = (e) => { st.fromM = Number(e.target.value); drawReportA3(box); };
-  $('#a3ty', box).onchange = (e) => { st.toY = Number(e.target.value); drawReportA3(box); };
-  $('#a3tm', box).onchange = (e) => { st.toM = Number(e.target.value); drawReportA3(box); };
-  $('#a3csv', box).onclick = () => {
+  $$('[data-a3region]', box).forEach((b) => (b.onclick = () => { st.region = b.dataset.a3region; drawReportA3(box, exportBtn); }));
+  $('#a3Resigned', box).onchange = (e) => { st.showResigned = e.target.checked; drawReportA3(box, exportBtn); };
+  $('#a3fy', box).onchange = (e) => { st.fromY = Number(e.target.value); drawReportA3(box, exportBtn); };
+  $('#a3fm', box).onchange = (e) => { st.fromM = Number(e.target.value); drawReportA3(box, exportBtn); };
+  $('#a3ty', box).onchange = (e) => { st.toY = Number(e.target.value); drawReportA3(box, exportBtn); };
+  $('#a3tm', box).onchange = (e) => { st.toM = Number(e.target.value); drawReportA3(box, exportBtn); };
+  exportBtn.onclick = () => {
     const lines = [['員編', '姓名', '區域', '第幾次', '應辦月份', '辦理狀況', '紙本已繳交']];
     rows.forEach((r) => lines.push([r.code, r.name, r.region, `第${r.seq}次`, r.dueBy, r.status, r.paperSubmitted === null ? '' : r.paperSubmitted ? '是' : '否']));
     download(`個督檢核彙總_${st.fromY}${String(st.fromM).padStart(2, '0')}-${st.toY}${String(st.toM).padStart(2, '0')}.csv`, lines);
   };
 }
 
-/* ---- A11：派案紀錄彙總報表（沿用既有「派案紀錄」頁的渲染函式，同一份 repState） ---- */
-async function drawReportA11(box) {
-  await renderDispatchReport(box, repState, () => drawReportA11(box));
-}
-
 /* ---- B7-2：家訪／電訪簡表（逾期/缺漏標色） ---- */
 let reportB72State = { owner: '全部', rocYear: thisRocYearNow };
-async function drawReportB72(box) {
+async function drawReportB72(box, exportBtn) {
   box.innerHTML = '<p class="muted">載入中…</p>';
   const audit = await loadVisitAudit();
   if (!audit) { box.innerHTML = '<div class="card empty">「個案清單」還沒有資料，或還沒有匯入過訪視紀錄總表。請先到「家電訪稽核」頁面匯入訪視紀錄。</div>'; return; }
@@ -5468,8 +5470,7 @@ async function drawReportB72(box) {
   const homeOverdue = results.reduce((s, r) => s + r.months.filter((m) => monthKeys.includes(m) && homeStateOf(r, m) === '逾期').length, 0);
 
   box.innerHTML = `
-  <div class="head"><div><h2 style="margin:0">B7-2 家訪／電訪稽核總表</div><div class="muted small" style="margin-top:4px">每月電訪、每三個月家訪是否如期，逾期/缺漏標紅。</div></div>
-    <div class="right"><button type="button" class="btn" id="b72csv">匯出 Excel（CSV）</button></div></div>
+  <div class="head" style="margin-bottom:0"><div><h2 style="margin:0">B7-2 家訪／電訪稽核總表</h2><div class="muted small" style="margin-top:4px">每月電訪、每三個月家訪是否如期，逾期/缺漏標紅。</div></div></div>
   <div class="card filters" style="margin-bottom:16px">
     <label class="inline-check">主責督導 <select id="b72Owner">${opt('全部', '全部', st.owner)}${owners.map((o) => opt(o, o, st.owner)).join('')}</select></label>
     <label class="inline-check">民國年度 <select id="b72Year">${Array.from({ length: 6 }, (_, i) => thisRocYearNow - i).map((k) => opt(k, `${k}年`, st.rocYear)).join('')}</select></label>
@@ -5486,9 +5487,9 @@ async function drawReportB72(box) {
         ${monthKeys.map((m) => markCell(phoneStateOf(r, m))).join('')}</tr>
       <tr><td>家訪</td>${monthKeys.map((m) => markCell(homeStateOf(r, m))).join('')}</tr>`).join('') || `<tr><td colspan="${4 + monthKeys.length}" class="empty">沒有符合的個案</td></tr>`}</tbody>
   </table></div>`;
-  $('#b72Owner', box).onchange = (e) => { st.owner = e.target.value; drawReportB72(box); };
-  $('#b72Year', box).onchange = (e) => { st.rocYear = Number(e.target.value); drawReportB72(box); };
-  $('#b72csv', box).onclick = () => {
+  $('#b72Owner', box).onchange = (e) => { st.owner = e.target.value; drawReportB72(box, exportBtn); };
+  $('#b72Year', box).onchange = (e) => { st.rocYear = Number(e.target.value); drawReportB72(box, exportBtn); };
+  exportBtn.onclick = () => {
     const lines = [['督導', '姓名', '案號', '類型', ...monthKeys.map((m) => `${Number(m.slice(5, 7))}月`)]];
     const csvMark = (state) => state === '達標' ? '✓' : state === '說明' ? '⇄說明' : state == null ? '' : '✗';
     results.forEach((r) => {
@@ -5620,6 +5621,43 @@ function openMeetingCellModal(p, month, key, map, onSaved) {
         } catch (e2) { toast(e2.message, true); btn.disabled = false; }
       };
     });
+}
+
+/* ---- 報表中心：A3 居服月會團督出席（依員工清單逐月造冊，唯讀＋匯出，跟「統計」
+   裡那份可編輯的月會出席統計共用同一套資料與名單推導，不重複一份邏輯） ---- */
+let reportMeetingState = { rocYear: thisRocYearNow };
+async function drawReportMeetingAttendance(box, exportBtn) {
+  box.innerHTML = '<p class="muted">載入中…</p>';
+  const roster = meetingRoster().sort((a, b) => (a.code || 'zz').localeCompare(b.code || 'zz', undefined, { numeric: true }));
+  const rows = await db.all('meeting_attendance', { roc_year: `eq.${reportMeetingState.rocYear}` });
+  const map = new Map(rows.map((r) => [`${r.staff_id ? `s${r.staff_id}` : `c${r.caregiver_id}`}|${r.roc_month}`, r]));
+  const years = []; for (let y = thisRocYearNow + 1; y >= 114; y--) years.push(y);
+  box.innerHTML = `
+  <div class="head" style="margin-bottom:0"><div><h2 style="margin:0">A3 居服月會團督出席</h2><div class="muted small" style="margin-top:4px">依員工清單逐月列出月會暨團督出席狀況，供造冊使用；名單自動跟著「居服員」「居督」主檔更新。</div></div></div>
+  <div class="card filters" style="margin-bottom:16px">
+    <label class="inline-check">民國年度 <select id="rcmtYear">${years.map((y) => opt(y, `${y}年`, reportMeetingState.rocYear)).join('')}</select></label>
+  </div>
+  <div class="tbox"><table class="t" style="min-width:1100px">
+    <thead><tr><th>員編</th><th>姓名</th><th>身分</th>${Array.from({ length: 12 }, (_, i) => `<th style="text-align:center">${i + 1}月</th>`).join('')}<th style="text-align:center">本年出席次數</th></tr></thead>
+    <tbody>${roster.map((p) => {
+      const cells = Array.from({ length: 12 }, (_, i) => map.get(`${p.ptype === 'staff' ? 's' : 'c'}${p.id}|${i + 1}`));
+      const total = cells.filter((r) => r?.status === '出席').length;
+      return `<tr${p.active ? '' : ' style="opacity:.6"'}>
+        <td class="nowrap">${esc(p.code || '')}</td><td class="nowrap">${esc(p.name)}${p.active ? '' : '<span class="small muted">（離職）</span>'}</td><td class="nowrap">${esc(p.roleLabel)}</td>
+        ${cells.map((rec) => `<td style="text-align:center">${meetingStatusTag(rec)}</td>`).join('')}
+        <td style="font-weight:700;text-align:center">${total}</td>
+      </tr>`;
+    }).join('') || `<tr><td colspan="16" class="empty">沒有人員</td></tr>`}</tbody>
+  </table></div>`;
+  $('#rcmtYear', box).onchange = (e) => { reportMeetingState.rocYear = Number(e.target.value); drawReportMeetingAttendance(box, exportBtn); };
+  exportBtn.onclick = () => {
+    const lines = [['員編', '姓名', '身分', ...Array.from({ length: 12 }, (_, i) => `${i + 1}月`), '本年出席次數']];
+    roster.forEach((p) => {
+      const cells = Array.from({ length: 12 }, (_, i) => map.get(`${p.ptype === 'staff' ? 's' : 'c'}${p.id}|${i + 1}`)?.status || '');
+      lines.push([p.code || '', p.name, p.roleLabel, ...cells, cells.filter((s) => s === '出席').length]);
+    });
+    download(`A3居服月會團督出席_${reportMeetingState.rocYear}年.csv`, lines);
+  };
 }
 
 /* ================= 啟動 ================= */
