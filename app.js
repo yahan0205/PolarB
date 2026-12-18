@@ -1498,7 +1498,7 @@ const STATS_TABS = [['overview', '派案統計'], ['monthly', '每月個案數�
 // 跟 STATS_TABS 同一個用途：導覽列（drawNav）跟頁面內的子分頁（viewReportCenter）
 // 共用這份清單，兩邊才會永遠一致。報表中心不像「統計」有逐分頁的頁面權限，
 // 三份報表都跟著 'reports' 這一個 page_key 走。
-const REPORT_TABS = [['a3', 'A3 個督檢核'], ['a11', 'A11 派案紀錄'], ['b72', 'B7-2 家電訪總表'], ['meeting', 'A3 居服月會團督出席']];
+const REPORT_TABS = [['a3', 'A3 個督檢核'], ['a11', 'A11 派案紀錄'], ['b72', 'B7-2 家電訪總表'], ['meeting', 'A3 月會團督出席']];
 const statState = { year: new Date().getFullYear() - 1911, region: '全部', sub: 'overview' };
 async function viewStats(sub) {
   if (sub) statState.sub = sub;
@@ -5623,7 +5623,7 @@ function openMeetingCellModal(p, month, key, map, onSaved) {
     });
 }
 
-/* ---- 報表中心：A3 居服月會團督出席（依員工清單逐月造冊，唯讀＋匯出，跟「統計」
+/* ---- 報表中心：A3 月會團督出席（依員工清單逐月造冊，唯讀＋匯出，跟「統計」
    裡那份可編輯的月會出席統計共用同一套資料與名單推導，不重複一份邏輯） ---- */
 let reportMeetingState = { rocYear: thisRocYearNow };
 async function drawReportMeetingAttendance(box, exportBtn) {
@@ -5633,7 +5633,7 @@ async function drawReportMeetingAttendance(box, exportBtn) {
   const map = new Map(rows.map((r) => [`${r.staff_id ? `s${r.staff_id}` : `c${r.caregiver_id}`}|${r.roc_month}`, r]));
   const years = []; for (let y = thisRocYearNow + 1; y >= 114; y--) years.push(y);
   box.innerHTML = `
-  <div class="head" style="margin-bottom:0"><div><h2 style="margin:0">A3 居服月會團督出席</h2><div class="muted small" style="margin-top:4px">依員工清單逐月列出月會暨團督出席狀況，供造冊使用；名單自動跟著「居服員」「居督」主檔更新。</div></div></div>
+  <div class="head" style="margin-bottom:0"><div><h2 style="margin:0">A3 月會團督出席</h2><div class="muted small" style="margin-top:4px">依員工清單逐月列出月會暨團督出席狀況，供造冊使用；名單自動跟著「居服員」「居督」主檔更新。</div></div></div>
   <div class="card filters" style="margin-bottom:16px">
     <label class="inline-check">民國年度 <select id="rcmtYear">${years.map((y) => opt(y, `${y}年`, reportMeetingState.rocYear)).join('')}</select></label>
   </div>
@@ -5656,7 +5656,7 @@ async function drawReportMeetingAttendance(box, exportBtn) {
       const cells = Array.from({ length: 12 }, (_, i) => map.get(`${p.ptype === 'staff' ? 's' : 'c'}${p.id}|${i + 1}`)?.status || '');
       lines.push([p.code || '', p.name, p.roleLabel, ...cells, cells.filter((s) => s === '出席').length]);
     });
-    download(`A3居服月會團督出席_${reportMeetingState.rocYear}年.csv`, lines);
+    download(`A3月會團督出席_${reportMeetingState.rocYear}年.csv`, lines);
   };
 }
 
