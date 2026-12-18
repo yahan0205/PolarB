@@ -5554,7 +5554,7 @@ function drawMeetingAttendanceBody(box, roster, map) {
   </div>
   <div class="muted small" style="margin-bottom:8px">共 ${shown.length} 人</div>
   <div class="tbox"><table class="t" style="min-width:1100px">
-    <thead><tr><th>員編</th><th>姓名</th><th>身分</th>${Array.from({ length: 12 }, (_, i) => `<th>${i + 1}月</th>`).join('')}<th>本年出席次數</th></tr></thead>
+    <thead><tr><th>員編</th><th>姓名</th><th>身分</th>${Array.from({ length: 12 }, (_, i) => `<th style="text-align:center">${i + 1}月</th>`).join('')}<th>本年出席次數</th></tr></thead>
     <tbody>${shown.map((p) => {
       const total = Array.from({ length: 12 }, (_, i) => map.get(`${p.ptype === 'staff' ? 's' : 'c'}${p.id}|${i + 1}`)).filter((r) => r?.status === '出席').length;
       return `<tr${p.active ? '' : ' style="opacity:.6"'}>
@@ -5562,12 +5562,12 @@ function drawMeetingAttendanceBody(box, roster, map) {
         ${Array.from({ length: 12 }, (_, i) => {
           const m = i + 1;
           const rec = map.get(`${p.ptype === 'staff' ? 's' : 'c'}${p.id}|${m}`);
-          return `<td>${canEdit ? `<button type="button" class="link mtcell" data-ptype="${p.ptype}" data-id="${p.id}" data-m="${m}" style="text-decoration:none">${meetingStatusTag(rec)}</button>` : meetingStatusTag(rec)}</td>`;
+          return `<td style="text-align:center">${canEdit ? `<button type="button" class="link mtcell" data-ptype="${p.ptype}" data-id="${p.id}" data-m="${m}" style="text-decoration:none">${meetingStatusTag(rec)}</button>` : meetingStatusTag(rec)}</td>`;
         }).join('')}
         <td class="num" style="font-weight:700">${total}</td>
       </tr>`;
     }).join('') || `<tr><td colspan="16" class="empty">沒有符合的人員</td></tr>`}</tbody>
-    <tfoot><tr><td class="nowrap"></td><td class="nowrap"></td><td class="small muted nowrap">合計(1)</td>${monthCount.map((n) => `<td class="num small muted">${n}</td>`).join('')}<td></td></tr></tfoot>
+    <tfoot><tr><td class="nowrap"></td><td class="nowrap"></td><td class="small muted nowrap">合計(1)</td>${monthCount.map((n) => `<td class="small muted" style="text-align:center">${n}</td>`).join('')}<td></td></tr></tfoot>
   </table></div>
   <p class="small muted" style="margin:6px 0 0">(1) 每月出席人數：全體在職＋離職人員，不受上方篩選影響</p>`;
   $('#mtYear', box).onchange = (e) => { meetingState.rocYear = Number(e.target.value); drawMeetingAttendance(box); };
