@@ -4137,13 +4137,13 @@ async function viewAdmin(tab) {
     const activeRows = rows.filter((r) => r.active);
     return CERT_LIST.map(([k, l]) => {
       const n = activeRows.filter((r) => certMap.get(`${tab === 'staff' ? 's' : 'c'}${r.id}`)?.has(k)).length;
-      return `<div title="${esc(l)}"><div class="small muted">${esc(CERT_ABBR[k])}</div><div style="font-size:26px;font-weight:700">${n}</div></div>`;
+      return `<div title="${esc(l)}" style="text-align:center"><div class="small muted">${esc(CERT_ABBR[k])}</div><div style="font-size:26px;font-weight:700">${n}</div></div>`;
     }).join('');
   })() : '';
   const regionDashboard = (tab === 'cg' || tab === 'staff')
     ? `<div class="card" style="margin-bottom:16px"><div style="display:flex;flex-wrap:wrap;gap:16px 40px">
-        <div><div class="small muted">在職總人數</div><div style="font-size:26px;font-weight:700">${rows.filter((r) => r.active).length}</div></div>
-        ${REGIONS.map((reg) => `<div><div class="small muted">${esc(reg)}</div><div style="font-size:26px;font-weight:700">${rows.filter((r) => r.active && r.region === reg).length}</div></div>`).join('')}
+        <div style="text-align:center"><div class="small muted">在職總人數</div><div style="font-size:26px;font-weight:700">${rows.filter((r) => r.active).length}</div></div>
+        ${REGIONS.map((reg) => `<div style="text-align:center"><div class="small muted">${esc(reg)}</div><div style="font-size:26px;font-weight:700">${rows.filter((r) => r.active && r.region === reg).length}</div></div>`).join('')}
         <div style="border-left:1px solid var(--line);margin:2px 0"></div>
         ${certTotalsItems}
       </div></div>` : '';
