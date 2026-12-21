@@ -574,7 +574,7 @@ function rotationAskReason(fromName, toName) {
         if (!reason) { $('#rotation-reason-error',box).textContent = '請填寫異動原因'; $('#rotation-reason-error',box).hidden = false; return; }
         resolve(reason); close();
       };
-    }, () => resolve(null));
+    }, () => resolve(null), { lockClose: true });
   });
 }
 function rotationAskDeleteReason(code) {
@@ -589,7 +589,7 @@ function rotationAskDeleteReason(code) {
         if (!reason) { $('#rotation-del-reason-error',box).textContent = '請填寫刪除原因'; $('#rotation-del-reason-error',box).hidden = false; return; }
         resolve(reason); close();
       };
-    }, () => resolve(null));
+    }, () => resolve(null), { lockClose: true });
   });
 }
 async function rotationAmend(id) {
@@ -1381,7 +1381,7 @@ async function promptAcceptCase(inq) {
           close(); resolve();
         } catch (e) { er.textContent = e.message; er.hidden = false; submit.disabled = false; }
       };
-    });
+    }, null, { lockClose: true });
   });
 }
 
@@ -3844,7 +3844,7 @@ function openCaseDeclineModal(c) {
       btn.disabled = false;
     };
     refreshList();
-  });
+  }, null, { lockClose: true });
 }
 
 // 轉未成案：案子其實根本沒有實際簽約服務（例如成案後隨即住院轉機構，仁寶資料
@@ -3873,7 +3873,7 @@ function openRevertToNoncaseModal(c, afterSave) {
         if (afterSave) afterSave(); else viewCases();
       } catch (e) { er.textContent = e.message; er.hidden = false; btn.disabled = false; }
     };
-  });
+  }, null, { lockClose: true });
 }
 
 function drawCaseRosterImport(box, roster) {
@@ -4676,7 +4676,7 @@ function openTodoEditor(t, currentAssigneeIds, afterDone) {
         close(); afterDone?.();
       } catch (e) { er.textContent = e.message; er.hidden = false; btn.disabled = false; }
     };
-  });
+  }, null, { lockClose: true });
 }
 
 /* ================= 居服員稽核 ================= */
@@ -5385,7 +5385,7 @@ function openCgSupRecordModal(cg, prefill, afterDone) {
         toast('已記錄個督'); close(); afterDone?.();
       } catch (e) { er.textContent = /duplicate|unique/.test(e.message) ? '這個月份已經有個督紀錄了' : e.message; er.hidden = false; btn.disabled = false; }
     };
-  });
+  }, null, { lockClose: true });
 }
 
 /* ================= 報表中心（評鑑報表彙總） =================
@@ -5680,7 +5680,7 @@ function openMeetingCellModal(p, month, key, map, onSaved) {
           toast('已儲存'); close(); onSaved();
         } catch (e2) { toast(e2.message, true); btn.disabled = false; }
       };
-    });
+    }, null, { lockClose: true });
 }
 
 /* ---- 報表中心：A3 月會團督出席（依員工清單逐月造冊，唯讀＋匯出，跟「統計」
