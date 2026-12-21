@@ -58,13 +58,14 @@ function toast(msg, isErr = false) {
   clearTimeout(toast._t); toast._t = setTimeout(() => { t.className = ''; }, isErr ? 5000 : 2500);
 }
 
-function modal(html, onMount, onClose) {
+function modal(html, onMount, onClose, opts) {
   const root = $('#modal-root');
+  const lockClose = Boolean(opts?.lockClose); // 表單內容較多、容易不小心點背景或按 Esc 導致資料遺失時用，僅能按「取消」關閉。
   root.innerHTML = `<div class="modal-bg"><div class="modal" role="dialog" aria-modal="true">${html}</div></div>`;
   const close = () => { if (!root.firstElementChild) return; root.innerHTML = ''; document.removeEventListener('keydown', onKey); onClose?.(); };
-  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  const onKey = (e) => { if (e.key === 'Escape' && !lockClose) close(); };
   document.addEventListener('keydown', onKey);
-  $('.modal-bg', root).addEventListener('click', (e) => { if (e.target.classList.contains('modal-bg')) close(); });
+  $('.modal-bg', root).addEventListener('click', (e) => { if (e.target.classList.contains('modal-bg') && !lockClose) close(); });
   onMount?.($('.modal', root), close);
   $('.modal input, .modal select, .modal textarea, .modal button', root)?.focus();
   return close;
@@ -4864,7 +4865,7 @@ function openCgAuditEditor(cg, r, afterDone) {
       } catch (e) { er.textContent = e.message; er.hidden = false; btn.disabled = false; }
     };
     if (isEdit) wireCgAuditAttachments(m, cg, r);
-  });
+  }, null, { lockClose: true });
 }
 
 // 附件管理：只在編輯既有紀錄時開放（新增當下還沒有 audit_id 可以掛），跟
