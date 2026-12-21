@@ -37,6 +37,18 @@ const TIME_OPTIONS = (() => {
 // 參考 viewInquiries 的寫法），不要用下拉選單或 checkbox；之後新增功能需要
 // 區域篩選時也請沿用同一組樣式，保持全站一致。
 const REGIONS = ['新莊', '淡水'];
+// 新北市居服月回填表單（報表中心→google月報）要求統計的 6 種特殊訓練/證照取得
+// 人數。管理頁面（居服員／居督）用這份清單畫勾選用的特殊證照小卡，跟資料庫
+// special_certificates 的 cert_key 一一對應，兩邊改動要一起改（見
+// sql/49_special_certificates.sql）。
+const CERT_LIST = [
+  ['cna3', '照顧服務員丙級技術士證'],
+  ['dementia20', '失智症照顧服務20小時訓練課程'],
+  ['disability_core', '身心障礙支持服務核心課程'],
+  ['ltc_home_care', '長期照顧居家照護服務訓練'],
+  ['airway_suction', '人工氣道管內分泌物之清潔、抽吸與移除訓練'],
+  ['oral_suction', '口腔內（懸雍垂之前）分泌物之清潔、抽吸與移除訓練'],
+];
 const STATUSES = ['問案中', '成案', '未成案'];
 
 function toast(msg, isErr = false) {
@@ -71,6 +83,39 @@ function confirmBox(text, okLabel = '確定', danger = false) {
         $('[data-yes]', m).onclick = () => finish(true, close);
       }, () => finish(false));
   });
+}
+
+// 居服員／居督共用的「特殊訓練證照」勾選彈窗：見 CERT_LIST／special_certificates。
+// 有勾的存一筆（存在＝取得），取消勾的就刪掉那一筆，不是存 true/false。
+function openCertsModal(ptype, id, name, certSet, onSaved) {
+  modal(`<h2>${esc(name)}　特殊訓練證照</h2>
+    <form class="stack" id="certform">
+      ${CERT_LIST.map(([k, l]) => `<label class="inline-check"><input type="checkbox" name="${k}"${certSet.has(k) ? ' checked' : ''}> ${esc(l)}</label>`).join('')}
+      <div class="acts"><button type="button" class="btn" data-no>關閉</button><button type="submit" class="btn primary">儲存</button></div>
+    </form>`,
+    (m, close) => {
+      $('[data-no]', m).onclick = close;
+      $('#certform', m).onsubmit = async (e) => {
+        e.preventDefault();
+        const btn = $('button[type=submit]', m); btn.disabled = true;
+        try {
+          const checked = CERT_LIST.filter(([k]) => e.target[k].checked).map(([k]) => k);
+          const toAdd = checked.filter((k) => !certSet.has(k));
+          const toRemove = [...certSet].filter((k) => !checked.includes(k));
+          for (const k of toAdd) {
+            const patch = { cert_key: k, updated_by_name: me.name };
+            if (ptype === 'staff') patch.staff_id = id; else patch.caregiver_id = id;
+            await db.upsert('special_certificates', patch, 'person_key,cert_key');
+          }
+          for (const k of toRemove) {
+            const idField = ptype === 'staff' ? 'staff_id' : 'caregiver_id';
+            const rows = await db.all('special_certificates', { cert_key: `eq.${k}`, [idField]: `eq.${id}` });
+            for (const r of rows) await db.remove('special_certificates', r.id);
+          }
+          toast('已儲存'); close(); onSaved();
+        } catch (e2) { toast(e2.message, true); btn.disabled = false; }
+      };
+    });
 }
 
 /* ================= 登入 ================= */
@@ -1498,7 +1543,7 @@ const STATS_TABS = [['overview', '派案統計'], ['monthly', '每月個案數�
 // 跟 STATS_TABS 同一個用途：導覽列（drawNav）跟頁面內的子分頁（viewReportCenter）
 // 共用這份清單，兩邊才會永遠一致。報表中心不像「統計」有逐分頁的頁面權限，
 // 三份報表都跟著 'reports' 這一個 page_key 走。
-const REPORT_TABS = [['a3', 'A3 個督檢核'], ['a11', 'A11 派案紀錄'], ['b72', 'B7-2 家電訪總表'], ['meeting', 'A3 月會團督出席'], ['turnover', '人力異動統計']];
+const REPORT_TABS = [['a3', 'A3 個督檢核'], ['a11', 'A11 派案紀錄'], ['b72', 'B7-2 家電訪總表'], ['meeting', 'A3 月會團督出席'], ['turnover', 'google月報']];
 const statState = { year: new Date().getFullYear() - 1911, region: '全部', sub: 'overview' };
 async function viewStats(sub) {
   if (sub) statState.sub = sub;
@@ -4067,20 +4112,37 @@ async function viewAdmin(tab) {
     const dir = adminCodeSortDir[tab] === 'asc' ? 1 : -1;
     rows.sort((a, b) => dir * (a.code || '').localeCompare(b.code || '', undefined, { numeric: true }));
   }
+  // 特殊訓練證照：跟 cg/staff 一起撈，畫面上用一顆「特殊證照 (x/6)」按鈕開彈窗勾選，
+  // 不用另外展成 6 欄 checkbox（已經夠多欄了）。見 CERT_LIST／openCertsModal。
+  const certMap = new Map();
+  if (tab === 'cg' || tab === 'staff') {
+    (await db.all('special_certificates')).forEach((r) => {
+      const pk = r.staff_id ? `s${r.staff_id}` : `c${r.caregiver_id}`;
+      if (!certMap.has(pk)) certMap.set(pk, new Set());
+      certMap.get(pk).add(r.cert_key);
+    });
+  }
   const isOpt = !['cg', 'staff', 'sc'].includes(tab);
   const regionSel = (name, cur) => `<select name="${name}">${opt('', '—', cur)}${REGIONS.map((r) => opt(r, r, cur)).join('')}</select>`;
   const roleSel = (cur) => `<select name="role">${[['supervisor', '督導'], ['director', '主任'], ['admin', '管理者'], ['clerk', '行政']].map(([v, l]) => opt(v, l, cur)).join('')}</select>`;
   // 主責居督下拉：列出在職、非行政角色的人員，跟家電訪稽核「主責督導」篩選
   // 用同一個條件（有設定區域的人，涵蓋兼任區域督導工作的管理者）。
   const leadSupSel = (cur) => `<select name="lead_supervisor_staff_id">${opt('', '—', cur || '')}${L.staff.filter((s) => s.active && s.role !== 'clerk' && s.region).map((s) => opt(s.id, s.name, cur || '')).join('')}</select>`;
+  const certsCell = (r, ptype) => {
+    if (!r.id) return '<td class="small muted">先新增後才能勾選</td>';
+    const pk = `${ptype === 'staff' ? 's' : 'c'}${r.id}`;
+    const n = certMap.get(pk)?.size || 0;
+    return `<td><button type="button" class="link" data-certs="${ptype}:${r.id}">特殊證照（${n}/${CERT_LIST.length}）</button></td>`;
+  };
   const codeTh = (w) => `<th id="th-admincode" style="width:${w};cursor:pointer;user-select:none" title="點擊排序">員編 <span class="small muted">${adminCodeSortDir[tab] === 'asc' ? '▲' : '▼'}</span></th>`;
   const head = isOpt ? '<th>名稱</th><th style="width:110px">排序</th>'
     : tab === 'sc' ? '<th style="width:110px">代碼</th><th>名稱</th><th style="width:110px">排序</th>'
-      : tab === 'cg' ? `${codeTh('130px')}<th>姓名</th><th style="width:140px">身分證字號</th><th style="width:130px">區域</th><th style="width:130px">到職日</th><th style="width:130px">離職日</th><th style="width:140px">主責居督</th><th style="width:130px">小卡效期起</th><th style="width:130px">小卡效期迄</th>` : `${codeTh('130px')}<th>姓名</th><th style="width:130px">區域</th><th style="width:130px">角色</th><th>登入帳號</th>`;
+      : tab === 'cg' ? `${codeTh('130px')}<th>姓名</th><th style="width:140px">身分證字號</th><th style="width:130px">區域</th><th style="width:130px">到職日</th><th style="width:130px">離職日</th><th style="width:140px">主責居督</th><th style="width:130px">小卡效期起</th><th style="width:130px">小卡效期迄</th><th style="width:140px">特殊證照</th>`
+        : `${codeTh('130px')}<th>姓名</th><th style="width:130px">區域</th><th style="width:130px">角色</th><th style="width:130px">到職日</th><th style="width:130px">離職日</th><th style="width:130px">小卡效期起</th><th style="width:130px">小卡效期迄</th><th style="width:140px">特殊證照</th><th>登入帳號</th>`;
   const cells = (r) => isOpt ? `<td><input type="text" name="name" value="${esc(r.name)}" aria-label="名稱"></td><td><input type="number" name="sort" value="${r.sort}" aria-label="排序"></td>`
     : tab === 'sc' ? `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="代碼"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="名稱"></td><td><input type="number" name="sort" value="${r.sort}" aria-label="排序"></td>`
-      : tab === 'cg' ? `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名"></td><td><input type="text" name="national_id" value="${esc(r.national_id || '')}" aria-label="身分證字號"></td><td>${regionSel('region', r.region)}</td><td><input type="date" name="hire_date" value="${esc(r.hire_date || '')}" aria-label="到職日"></td><td><input type="date" name="resign_date" value="${esc(r.resign_date || '')}" aria-label="離職日"></td><td>${leadSupSel(r.lead_supervisor_staff_id)}</td><td><input type="date" name="card_valid_from" value="${esc(r.card_valid_from || '')}" aria-label="小卡效期起"></td><td><input type="date" name="card_valid_to" value="${esc(r.card_valid_to || '')}" aria-label="小卡效期迄"></td>`
-        : `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名"></td><td>${regionSel('region', r.region)}</td><td>${roleSel(r.role)}</td><td class="small">${
+      : tab === 'cg' ? `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名"></td><td><input type="text" name="national_id" value="${esc(r.national_id || '')}" aria-label="身分證字號"></td><td>${regionSel('region', r.region)}</td><td><input type="date" name="hire_date" value="${esc(r.hire_date || '')}" aria-label="到職日"></td><td><input type="date" name="resign_date" value="${esc(r.resign_date || '')}" aria-label="離職日"></td><td>${leadSupSel(r.lead_supervisor_staff_id)}</td><td><input type="date" name="card_valid_from" value="${esc(r.card_valid_from || '')}" aria-label="小卡效期起"></td><td><input type="date" name="card_valid_to" value="${esc(r.card_valid_to || '')}" aria-label="小卡效期迄"></td>${certsCell(r, 'cg')}`
+        : `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名"></td><td>${regionSel('region', r.region)}</td><td>${roleSel(r.role)}</td><td><input type="date" name="hire_date" value="${esc(r.hire_date || '')}" aria-label="到職日"></td><td><input type="date" name="resign_date" value="${esc(r.resign_date || '')}" aria-label="離職日"></td><td><input type="date" name="card_valid_from" value="${esc(r.card_valid_from || '')}" aria-label="小卡效期起"></td><td><input type="date" name="card_valid_to" value="${esc(r.card_valid_to || '')}" aria-label="小卡效期迄"></td>${certsCell(r, 'staff')}<td class="small">${
             r.user_id
               ? `已連結${isDirector() ? ` <button type="button" class="link" data-acct="reset" data-id="${r.id}">重設密碼</button>` : ''}${isAdmin() ? ` <button type="button" class="link" style="color:var(--bad)" data-acct="delete" data-id="${r.id}">刪除帳號</button>` : ''}`
               : `<span class="faint">未連結</span>${isDirector() && r.id ? ` <button type="button" class="link" data-acct="create" data-id="${r.id}">建立帳號</button>` : ''}`
@@ -4129,11 +4191,24 @@ async function viewAdmin(tab) {
       // 自動帶入離職日，因為停用常常是事後才補登，當下日期不一定是真正的離職日。
       if (b.resign_date) b.active = false;
     }
-    if (tab === 'staff') { b.code = $('[name=code]', tr).value.trim() || null; b.region = $('[name=region]', tr).value || null; b.role = $('[name=role]', tr).value; }
+    if (tab === 'staff') {
+      b.code = $('[name=code]', tr).value.trim() || null; b.region = $('[name=region]', tr).value || null; b.role = $('[name=role]', tr).value;
+      b.hire_date = $('[name=hire_date]', tr).value || null; b.resign_date = $('[name=resign_date]', tr).value || null;
+      b.card_valid_from = $('[name=card_valid_from]', tr).value || null; b.card_valid_to = $('[name=card_valid_to]', tr).value || null;
+      if (b.resign_date) b.active = false;
+    }
     return b;
   };
-  if (tab === 'cg') $$('[name=resign_date]').forEach((input) => (input.oninput = () => {
+  if (tab === 'cg' || tab === 'staff') $$('[name=resign_date]').forEach((input) => (input.oninput = () => {
     if (input.value) { const tr = input.closest('tr'); const activeCb = $('[name=active]', tr); if (activeCb) activeCb.checked = false; }
+  }));
+  if (tab === 'cg' || tab === 'staff') $$('[data-certs]').forEach((btn) => (btn.onclick = () => {
+    const [ptype, idStr] = btn.dataset.certs.split(':');
+    const id = Number(idStr);
+    const tr = btn.closest('tr');
+    const name = $('[name=name]', tr).value.trim();
+    const pk = `${ptype === 'staff' ? 's' : 'c'}${id}`;
+    openCertsModal(ptype, id, name, new Set(certMap.get(pk) || []), () => viewAdmin(tab));
   }));
   if (tab === 'cg' || tab === 'staff') $('#th-admincode').onclick = () => {
     adminCodeSortDir[tab] = adminCodeSortDir[tab] === 'asc' ? 'desc' : 'asc';
@@ -5661,15 +5736,15 @@ async function drawReportMeetingAttendance(box, exportBtn) {
   };
 }
 
-/* ---- 報表中心：人力異動統計（給新北市居服月回填表單用：居服員/居督在職
-   人數、本月新進／離職、在職年資分組。只用 caregivers 既有的 hire_date／
-   resign_date 當月反推算，不額外存每月快照——到職/離職日是不會變動的歷史
-   事實，回頭看任何一個月都能算出一樣的數字。staff（居督）目前沒有到職／
-   離職日欄位，新進/離職/年資這幾格沒資料可算，只能顯示目前在職人數。 ---- */
+/* ---- 報表中心：google月報（給新北市居服月回填表單〔Google 表單〕用：居服員/
+   居督在職人數、本月新進／離職、在職年資分組、特殊訓練證照取得人數。到職/
+   離職日是不會變動的歷史事實，用它逐月反推即可，不用額外存每月快照。
+   特殊證照（CERT_LIST／special_certificates）沒有「當時」這個概念，只看
+   目前勾了什麼，所以一律算「目前在職人員」的取得人數，不跟著年/月變動。 ---- */
 let reportTurnoverState = { rocYear: thisRocYearNow, rocMonth: new Date().getMonth() + 1, region: '全部' };
-function turnoverBucket(cg, selTotal) {
-  const hireTotal = rocTotalMonth(cg.hire_date);
-  const resignTotal = rocTotalMonth(cg.resign_date);
+function turnoverBucket(p, selTotal) {
+  const hireTotal = rocTotalMonth(p.hire_date);
+  const resignTotal = rocTotalMonth(p.resign_date);
   if (!hireTotal) return null;
   const activeAtEnd = hireTotal <= selTotal && (!resignTotal || resignTotal > selTotal);
   const activeLastMonthEnd = hireTotal <= selTotal - 1 && (!resignTotal || resignTotal > selTotal - 1);
@@ -5682,46 +5757,73 @@ function turnoverBucket(cg, selTotal) {
   }
   return { activeAtEnd, activeLastMonthEnd, isNew, isResigned, tenure };
 }
+function turnoverRows(people, selTotal, missingLabel) {
+  const buckets = people.map((p) => turnoverBucket(p, selTotal));
+  const missing = buckets.filter((b) => !b).length;
+  const have = buckets.filter(Boolean);
+  const tenure = { u1: 0, y12: 0, y23: 0, y3p: 0 };
+  have.forEach((b) => { if (b.tenure) tenure[b.tenure]++; });
+  const note = missing ? `（另有 ${missing} 人${missingLabel}，未計入）` : '';
+  return {
+    end: have.filter((b) => b.activeAtEnd).length + note,
+    lastEnd: have.filter((b) => b.activeLastMonthEnd).length + note,
+    isNew: have.filter((b) => b.isNew).length,
+    resigned: have.filter((b) => b.isResigned).length,
+    tenure,
+  };
+}
 async function drawReportTurnover(box, exportBtn) {
   const st = reportTurnoverState;
   const selTotal = st.rocYear * 12 + st.rocMonth;
   const cgs = L.cg.filter((c) => st.region === '全部' || c.region === st.region);
-  const buckets = cgs.map((c) => turnoverBucket(c, selTotal)).filter(Boolean);
-  const cgEnd = buckets.filter((b) => b.activeAtEnd).length;
-  const cgLastEnd = buckets.filter((b) => b.activeLastMonthEnd).length;
-  const cgNew = buckets.filter((b) => b.isNew).length;
-  const cgResigned = buckets.filter((b) => b.isResigned).length;
-  const cgTenure = { u1: 0, y12: 0, y23: 0, y3p: 0 };
-  buckets.forEach((b) => { if (b.tenure) cgTenure[b.tenure]++; });
-  const staffActive = L.staff.filter((s) => (st.region === '全部' || s.region === st.region) && s.active).length;
+  const staffs = L.staff.filter((s) => st.region === '全部' || s.region === st.region);
+  const cgT = turnoverRows(cgs, selTotal, '沒有到職日資料');
+  const svT = turnoverRows(staffs, selTotal, '沒有到職日資料');
+  const certMap = new Map();
+  (await db.all('special_certificates')).forEach((r) => {
+    const pk = r.staff_id ? `s${r.staff_id}` : `c${r.caregiver_id}`;
+    if (!certMap.has(pk)) certMap.set(pk, new Set());
+    certMap.get(pk).add(r.cert_key);
+  });
+  const certRows = CERT_LIST.map(([k, label]) => {
+    const cgN = cgs.filter((c) => c.active && certMap.get(`c${c.id}`)?.has(k)).length;
+    const svN = staffs.filter((s) => s.active && certMap.get(`s${s.id}`)?.has(k)).length;
+    return [label, cgN, svN];
+  });
   const years = []; for (let y = thisRocYearNow + 1; y >= 114; y--) years.push(y);
   const rows = [
-    ['本月底在職人數', cgEnd, `${staffActive}（目前在職，無法回溯當月）`],
-    ['上月底在職人數', cgLastEnd, '—'],
-    ['本月新進人數', cgNew, '—'],
-    ['本月離職人數', cgResigned, '—'],
-    ['在職未滿1年人數', cgTenure.u1, '—'],
-    ['在職1年(未達2年)人數', cgTenure.y12, '—'],
-    ['在職2年(未滿3年)人數', cgTenure.y23, '—'],
-    ['在職3年(含)以上人數', cgTenure.y3p, '—'],
+    ['本月底在職人數', cgT.end, svT.end],
+    ['上月底在職人數', cgT.lastEnd, svT.lastEnd],
+    ['本月新進人數', cgT.isNew, svT.isNew],
+    ['本月離職人數', cgT.resigned, svT.resigned],
+    ['在職未滿1年人數', cgT.tenure.u1, svT.tenure.u1],
+    ['在職1年(未達2年)人數', cgT.tenure.y12, svT.tenure.y12],
+    ['在職2年(未滿3年)人數', cgT.tenure.y23, svT.tenure.y23],
+    ['在職3年(含)以上人數', cgT.tenure.y3p, svT.tenure.y3p],
   ];
   box.innerHTML = `
-  <div class="head" style="margin-bottom:0"><div><h2 style="margin:0">人力異動統計</h2><div class="muted small" style="margin-top:4px">供新北市居服月回填表單參考；居服員數字依「管理→居服員」的到職／離職日逐月反推，居督（居家服務督導員）因為沒有到職／離職日資料，僅能顯示目前在職人數。</div></div></div>
+  <div class="head" style="margin-bottom:0"><div><h2 style="margin:0">google月報</h2><div class="muted small" style="margin-top:4px">供新北市居服月回填表單（Google 表單）參考：人力異動依「管理→居服員／居督」的到職／離職日逐月反推；特殊證照取得人數是目前在職人員的即時統計，不分年/月。</div></div></div>
   <div class="card filters" style="margin-bottom:16px">
     <div class="seg" role="group" aria-label="區域">${['全部', ...REGIONS].map((r) => `<button type="button" data-tvregion="${r}" class="${st.region === r ? 'on' : ''}">${r}</button>`).join('')}</div>
     <label class="inline-check">民國年度 <select id="tvYear">${years.map((y) => opt(y, `${y}年`, st.rocYear)).join('')}</select></label>
     <label class="inline-check">月份 <select id="tvMonth">${Array.from({ length: 12 }, (_, i) => opt(i + 1, `${i + 1}月`, st.rocMonth)).join('')}</select></label>
   </div>
-  <div class="tbox"><table class="t">
+  <h3 class="small muted" style="margin:0 0 8px">人力異動</h3>
+  <div class="tbox" style="margin-bottom:20px"><table class="t">
     <thead><tr><th>項目</th><th style="text-align:center">居服員(人)</th><th style="text-align:center">居督(人)</th></tr></thead>
     <tbody>${rows.map(([label, cg, sv]) => `<tr><td>${esc(label)}</td><td style="text-align:center">${cg}</td><td style="text-align:center">${sv}</td></tr>`).join('')}</tbody>
+  </table></div>
+  <h3 class="small muted" style="margin:0 0 8px">特殊訓練證照取得人數（目前在職人員）</h3>
+  <div class="tbox"><table class="t">
+    <thead><tr><th>證照／訓練</th><th style="text-align:center">居服員(人)</th><th style="text-align:center">居督(人)</th></tr></thead>
+    <tbody>${certRows.map(([label, cg, sv]) => `<tr><td>${esc(label)}</td><td style="text-align:center">${cg}</td><td style="text-align:center">${sv}</td></tr>`).join('')}</tbody>
   </table></div>`;
   $$('[data-tvregion]', box).forEach((el) => (el.onclick = () => { st.region = el.dataset.tvregion; drawReportTurnover(box, exportBtn); }));
   $('#tvYear', box).onchange = (e) => { st.rocYear = Number(e.target.value); drawReportTurnover(box, exportBtn); };
   $('#tvMonth', box).onchange = (e) => { st.rocMonth = Number(e.target.value); drawReportTurnover(box, exportBtn); };
   exportBtn.onclick = () => {
-    const lines = [['項目', '居服員(人)', '居督(人)'], ...rows.map(([label, cg, sv]) => [label, cg, sv])];
-    download(`人力異動統計_${st.rocYear}年${st.rocMonth}月_${st.region}.csv`, lines);
+    const lines = [['項目', '居服員(人)', '居督(人)'], ...rows.map(([label, cg, sv]) => [label, cg, sv]), [], ['特殊訓練證照（目前在職人員）'], ...certRows.map(([label, cg, sv]) => [label, cg, sv])];
+    download(`google月報_${st.rocYear}年${st.rocMonth}月_${st.region}.csv`, lines);
   };
 }
 
