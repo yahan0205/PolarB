@@ -42,15 +42,15 @@ const REGIONS = ['新莊', '淡水'];
 // special_certificates 的 cert_key 一一對應，兩邊改動要一起改（見
 // sql/49_special_certificates.sql）。
 const CERT_LIST = [
-  ['cna3', '照顧服務員丙級技術士證'],
+  ['cna3', '照顧服務員單一級技術士證'],
   ['dementia20', '失智症照顧服務20小時訓練課程'],
   ['disability_core', '身心障礙支持服務核心課程'],
-  ['ltc_home_care', '長期照顧居家照護服務訓練'],
+  ['foot_care', '長期照顧足部照護服務訓練'],
   ['airway_suction', '人工氣道管內分泌物之清潔、抽吸與移除訓練'],
   ['oral_suction', '口腔內（懸雍垂之前）分泌物之清潔、抽吸與移除訓練'],
 ];
 // 管理頁面欄位太多放不下全名，表頭用這份縮寫＋title 顯示全名（滑鼠停留看得到）。
-const CERT_ABBR = { cna3: '丙級', dementia20: '失智20', disability_core: '身心障礙', ltc_home_care: '居家照護', airway_suction: '氣道管路', oral_suction: '口腔' };
+const CERT_ABBR = { cna3: '單一級', dementia20: '失智', disability_core: '身心障礙', foot_care: '足部', airway_suction: '氣道管路', oral_suction: '口腔' };
 const STATUSES = ['問案中', '成案', '未成案'];
 
 function toast(msg, isErr = false) {
