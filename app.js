@@ -4071,11 +4071,20 @@ function adminTabsHtml(activeKey) {
 let adminCodeSortDir = { cg: 'asc', staff: 'asc' };
 // 離職/停用人員預設隱藏，跟居服員稽核/個督檢核同一套規則，勾選後才展開顯示。
 let adminShowInactive = { cg: false, staff: false };
-// 證照勾稽進度單靠肉眼掃表格很容易漏看，提供「依證照篩選」下拉：可以單獨看
-// 某一張證照誰還沒取得，也可以看「任一張都沒有」——不是只能看全無的人。
-// 值：'' 不篩選／'any' 任一張都沒有／cert_key 指定那一張還沒取得。
-let adminCertFilter = { cg: '', staff: '' };
+// 證照篩選：快捷（點證照統計數字）跟進階（漏斗按鈕開的 popover）共用同一套
+// conditions/noneAny 狀態，兩邊操作都是改同一個物件，才不會條件互相打架。
+// quickMode 決定「已持有／未持有」切換目前顯示哪種人數、以及點擊快捷證照時
+// 設成哪個方向；conditions[cert_key] = 'have'|'missing'，沒有該 key 就是不限；
+// noneAny 是「任一張證照都沒有」。
+let adminCertFilter = {
+  cg: { quickMode: 'have', conditions: {}, noneAny: false },
+  staff: { quickMode: 'have', conditions: {}, noneAny: false },
+};
+// 進階篩選 popover 用 document click 監聽器做「點外面關閉」，每次 viewAdmin
+// 重畫前先把舊的拆掉，避免每次重畫就疊加一個監聽器造成洩漏。
+let advFilterPopOutsideHandler = null;
 async function viewAdmin(tab) {
+  if (advFilterPopOutsideHandler) { document.removeEventListener('click', advFilterPopOutsideHandler); advFilterPopOutsideHandler = null; }
   if (tab === 'rotation' && isAdmin()) return viewRotationAdmin();
   if (tab === 'pageperm') return viewPagePermAdmin();
   if (tab === 'perm') return viewBusinessPermAdmin();
@@ -4096,6 +4105,8 @@ async function viewAdmin(tab) {
       certMap.get(pk).add(r.cert_key);
     });
   }
+  const certSetOf = (r) => certMap.get(`${tab === 'staff' ? 's' : 'c'}${r.id}`) || new Set();
+  const certFilter = adminCertFilter[tab];
   const isOpt = !['cg', 'staff', 'sc'].includes(tab);
   const regionSel = (name, cur) => `<select name="${name}" style="width:100%">${opt('', '—', cur)}${REGIONS.map((r) => opt(r, r, cur)).join('')}</select>`;
   const roleSel = (cur) => `<select name="role" style="width:100%">${[['supervisor', '督導'], ['director', '主任'], ['admin', '管理者'], ['clerk', '行政']].map(([v, l]) => opt(v, l, cur)).join('')}</select>`;
@@ -4134,56 +4145,82 @@ async function viewAdmin(tab) {
   // 人數動態儀表板：直接用這次已經撈回來的 rows 現場算，不用另外查資料庫或做
   // 快取——居服員＋督導加起來才一百人左右，這種分組計數本來就是毫秒等級的
   // 運算，開快取反而多一層要維護的架構，沒有實益。
-  // 特殊證照總計跟在職人數並排放在同一張儀表板卡片，比放在表格最下面更顯眼
+  // 特殊證照統計跟在職人數並排放在同一張儀表板卡片，比放在表格最下面更顯眼
   // （使用者回饋：捲到表格最下面才看得到不夠清楚）；一樣只算在職人員，不受
-  // 「顯示離職/停用」勾選影響。
+  // 「顯示離職/停用」勾選影響。每個證照數字本身就是快捷篩選按鈕：點一下＝用
+  // 目前「已持有／未持有」的方向設定篩選條件，再點一次＝取消；跟進階篩選的
+  // conditions 是同一份狀態，兩邊操作完全互通。
   const certTotalsItems = (tab === 'cg' || tab === 'staff') ? (() => {
     const activeRows = rows.filter((r) => r.active);
     return CERT_LIST.map(([k, l]) => {
-      const n = activeRows.filter((r) => certMap.get(`${tab === 'staff' ? 's' : 'c'}${r.id}`)?.has(k)).length;
-      return `<div title="${esc(l)}" style="text-align:center"><div class="small muted">${esc(CERT_ABBR[k])}</div><div id="certTot-${tab}-${k}" style="font-size:26px;font-weight:700">${n}</div></div>`;
+      const n = activeRows.filter((r) => (certFilter.quickMode === 'have') === certSetOf(r).has(k)).length;
+      const selected = certFilter.conditions[k] === certFilter.quickMode;
+      return `<div data-quickcert="${k}" title="${esc(l)}" style="text-align:center;cursor:pointer;padding:4px 10px;border-radius:8px;${selected ? 'background:var(--accent-l)' : ''}">
+        <div class="small ${selected ? '' : 'muted'}" style="${selected ? 'color:var(--accent-d);font-weight:500' : ''}">${esc(CERT_ABBR[k])}</div>
+        <div id="certTot-${tab}-${k}" style="font-size:26px;font-weight:700;${selected ? 'color:var(--accent-d)' : ''}">${n}</div>
+      </div>`;
     }).join('');
   })() : '';
   const regionDashboard = (tab === 'cg' || tab === 'staff')
-    ? `<div class="card" style="margin-bottom:16px"><div style="display:flex;flex-wrap:wrap;gap:16px 40px">
+    ? `<div class="card" style="margin-bottom:16px"><div style="display:flex;flex-wrap:wrap;gap:16px 40px;align-items:flex-start">
         <div style="text-align:center"><div class="small muted">在職總人數</div><div style="font-size:26px;font-weight:700">${rows.filter((r) => r.active).length}</div></div>
         ${REGIONS.map((reg) => `<div style="text-align:center"><div class="small muted">${esc(reg)}</div><div style="font-size:26px;font-weight:700">${rows.filter((r) => r.active && r.region === reg).length}</div></div>`).join('')}
         <div style="border-left:1px solid var(--line);margin:2px 0"></div>
-        ${certTotalsItems}
+        <div>
+          <div class="seg" role="group" aria-label="證照統計方式" style="margin-bottom:8px">
+            <button type="button" data-quickmode="have" class="${certFilter.quickMode === 'have' ? 'on' : ''}">已持有</button>
+            <button type="button" data-quickmode="missing" class="${certFilter.quickMode === 'missing' ? 'on' : ''}">未持有</button>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:4px 20px">${certTotalsItems}</div>
+        </div>
       </div></div>` : '';
   // 離職/停用人員預設隱藏（跟居服員稽核/個督檢核一致），勾選「顯示離職」才展開。
-  // 只看在職人員：已離職的人不用再追著補證照，混進來只會讓篩選結果失真。
-  const certSetOf = (r) => certMap.get(`${tab === 'staff' ? 's' : 'c'}${r.id}`) || new Set();
-  // 依目前選的篩選值判斷這個人「算不算缺」：'' 不篩選（都不算缺）／'any' 任一張
-  // 都沒有才算／指定 cert_key 只看那一張缺不缺。
-  const isMissing = (r, filterVal) => {
-    if (!r.active || !filterVal) return false;
-    return filterVal === 'any' ? certSetOf(r).size === 0 : !certSetOf(r).has(filterVal);
-  };
   const baseRows = (tab === 'cg' || tab === 'staff') ? rows.filter((r) => adminShowInactive[tab] || r.active) : rows;
-  const curFilter = adminCertFilter[tab];
-  // 下拉選單各選項旁邊附上在職缺照人數，不用選了才知道有多少人。
-  const missingCounts = (tab === 'cg' || tab === 'staff')
-    ? { any: baseRows.filter((r) => isMissing(r, 'any')).length, ...Object.fromEntries(CERT_LIST.map(([k]) => [k, baseRows.filter((r) => isMissing(r, k)).length])) }
-    : {};
-  const displayRows = (tab === 'cg' || tab === 'staff') && curFilter ? baseRows.filter((r) => isMissing(r, curFilter)) : baseRows;
+  // 快捷（conditions 裡設成跟目前 quickMode 同方向的那幾張）跟進階篩選共用同一組
+  // conditions／noneAny；只看在職人員——已離職的人不用再追著補證照。
+  const activeConditions = (tab === 'cg' || tab === 'staff') ? Object.entries(certFilter.conditions).filter(([, v]) => v === 'have' || v === 'missing') : [];
+  const filterActive = (tab === 'cg' || tab === 'staff') && (certFilter.noneAny || activeConditions.length > 0);
+  const rowMatchesFilter = (r) => {
+    if (!r.active) return false;
+    if (certFilter.noneAny && certSetOf(r).size > 0) return false;
+    for (const [k, want] of activeConditions) {
+      if ((want === 'have') !== certSetOf(r).has(k)) return false;
+    }
+    return true;
+  };
+  const displayRows = filterActive ? baseRows.filter(rowMatchesFilter) : baseRows;
   const inactiveCount = (tab === 'cg' || tab === 'staff') ? rows.filter((r) => !r.active).length : 0;
   $('#main').innerHTML = `
   <div class="head"><div><h1>管理</h1><div class="muted small" style="margin-top:4px">選項不刪除，不用的改成停用；停用後不會出現在下拉選單，但舊紀錄仍保留。${canDelete ? '居服員／督導如果是輸入錯誤（非離職），管理者可以直接刪除。' : ''}</div></div></div>
   <nav class="tabs admin-tabs" aria-label="管理項目">${adminTabsHtml(tab)}</nav>
   ${regionDashboard}
   ${tab === 'staff' ? '<div class="card small" style="margin-bottom:16px;color:var(--ink2)">先新增人員資料並填好員編、儲存後，再用「建立帳號」設定密碼即可（登入帳號＝員編）。主任與管理者可以判定拒案、刪除紀錄、管理選項；行政僅能編輯個案清單的「結案箱年度」。</div>' : ''}
-  ${(tab === 'cg' || tab === 'staff') ? `<label class="inline-check" style="margin-bottom:12px"><input type="checkbox" id="adminShowInactive" ${adminShowInactive[tab] ? 'checked' : ''}>顯示離職/停用${inactiveCount ? ` <span class="small muted">（${inactiveCount}）</span>` : ''}</label>
-  <label class="inline-check" style="margin-bottom:12px;margin-left:16px">依證照篩選
-    <select id="adminCertFilter" style="margin-left:6px">
-      ${opt('', '不篩選', curFilter)}
-      ${opt('any', `任一張都沒有（${missingCounts.any}）`, curFilter)}
-      ${CERT_LIST.map(([k, l]) => opt(k, `${l}（${missingCounts[k]}）`, curFilter)).join('')}
-    </select>
-  </label>` : ''}
+  ${(tab === 'cg' || tab === 'staff') ? `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px 16px;margin-bottom:12px">
+    <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px">
+      <label class="inline-check" style="margin:0"><input type="checkbox" id="adminShowInactive" ${adminShowInactive[tab] ? 'checked' : ''}>顯示離職/停用${inactiveCount ? ` <span class="small muted">（${inactiveCount}）</span>` : ''}</label>
+      ${filterActive ? `<span class="small muted">符合篩選條件：<strong>${displayRows.length}</strong> 人　<button type="button" class="link" id="adminFilterClearInline">清除篩選</button></span>` : ''}
+    </div>
+    <div style="position:relative" id="advFilterWrap">
+      <button type="button" class="btn small" id="advFilterBtn"><svg width="14" height="14" viewBox="0 0 16 16" style="vertical-align:-2px;margin-right:4px"><path d="M1 2h14l-5.5 6.5v4.5l-3 1.5v-6L1 2z" fill="currentColor"/></svg>進階篩選${activeConditions.length + (certFilter.noneAny ? 1 : 0) ? ` <span class="small">(${activeConditions.length + (certFilter.noneAny ? 1 : 0)})</span>` : ''}</button>
+      <div id="advFilterPop" class="card" style="display:none;position:absolute;right:0;top:calc(100% + 6px);z-index:20;width:300px;box-shadow:0 4px 16px rgba(0,0,0,.14)">
+        <label class="inline-check" style="margin-bottom:10px"><input type="checkbox" id="advNoneAny" ${certFilter.noneAny ? 'checked' : ''}>任一張證照都沒有</label>
+        <div class="stack" style="gap:8px">
+          ${CERT_LIST.map(([k, l]) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <span class="small" title="${esc(l)}">${esc(CERT_ABBR[k])}</span>
+            <select data-advcond="${k}" style="width:130px">
+              ${opt('any', '不限', certFilter.conditions[k] || 'any')}
+              ${opt('have', '已持有', certFilter.conditions[k] || 'any')}
+              ${opt('missing', '未持有', certFilter.conditions[k] || 'any')}
+            </select>
+          </div>`).join('')}
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px"><button type="button" class="btn small" id="advClearBtn">清除篩選</button><button type="button" class="btn small primary" id="advApplyBtn">套用篩選</button></div>
+      </div>
+    </div>
+  </div>` : ''}
   <div class="tbox"><table class="t" style="min-width:640px">
     <thead><tr>${head}<th style="width:80px">啟用</th><th style="width:90px"></th>${canDelete ? '<th style="width:70px"></th>' : ''}</tr></thead>
-    <tbody>${displayRows.map((r) => `<tr data-id="${r.id}"${(tab === 'cg' || tab === 'staff') && isMissing(r, curFilter || 'any') ? ' style="background:var(--warn-bg)"' : ''}>${cells(r)}<td><input type="checkbox" name="active" ${r.active ? 'checked' : ''} aria-label="啟用" style="width:20px;height:20px;accent-color:var(--accent)"></td><td><button type="button" class="btn small" data-save>儲存</button></td>${canDelete ? `<td><button type="button" class="link" style="color:var(--bad)" data-del="${r.id}">刪除</button></td>` : ''}</tr>`).join('')}
+    <tbody>${displayRows.map((r) => `<tr data-id="${r.id}"${(tab === 'cg' || tab === 'staff') && r.active && certSetOf(r).size === 0 ? ' style="background:var(--warn-bg)"' : ''}>${cells(r)}<td><input type="checkbox" name="active" ${r.active ? 'checked' : ''} aria-label="啟用" style="width:20px;height:20px;accent-color:var(--accent)"></td><td><button type="button" class="btn small" data-save>儲存</button></td>${canDelete ? `<td><button type="button" class="link" style="color:var(--bad)" data-del="${r.id}">刪除</button></td>` : ''}</tr>`).join('')}
       <tr data-new>${cells({ name: '', sort: (rows.length ? Math.max(...rows.map((r) => r.sort || 0)) + 1 : 1), role: 'supervisor', region: tab === 'cg' || tab === 'staff' ? (me.region || '') : '' })}<td><input type="checkbox" name="active" checked aria-label="啟用" style="width:20px;height:20px;accent-color:var(--accent)"></td><td><button type="button" class="btn small primary" data-add>新增</button></td>${canDelete ? '<td></td>' : ''}</tr>
     </tbody></table></div>
   <div id="ua-extra"></div>`;
@@ -4229,22 +4266,21 @@ async function viewAdmin(tab) {
       }
       toast('已更新');
       // 動態儀表板卡片是畫面一開始就算好的靜態數字，勾／取消勾選不會自動跟著變，
-      // 這裡直接把對應證照的計數 +1/-1（只有在職人員才計入，跟卡片本身算法一致）；
-      // 同步更新 certMap 跟整列的「尚未勾稽」黃底提示，不用整頁重畫。
+      // 這裡直接把對應證照的計數 +1/-1（只有在職人員才計入，跟卡片本身算法一致；
+      // 「未持有」模式下方向相反）；同步更新 certMap 跟整列的黃底提示，篩選中的話
+      // 這個人不再符合條件就直接把列移除，不用整頁重畫。
       const pk = `${ptype === 'staff' ? 's' : 'c'}${id}`;
       if (!certMap.has(pk)) certMap.set(pk, new Set());
       if (cb.checked) certMap.get(pk).add(key); else certMap.get(pk).delete(key);
       const person = rows.find((r) => r.id === id);
       if (person?.active) {
         const el = $(`#certTot-${tab}-${key}`);
-        if (el) el.textContent = Number(el.textContent) + (cb.checked ? 1 : -1);
+        if (el) { const delta = certFilter.quickMode === 'have' ? (cb.checked ? 1 : -1) : (cb.checked ? -1 : 1); el.textContent = Number(el.textContent) + delta; }
       }
       const tr = cb.closest('tr');
-      if (tr) {
-        // 篩選中的話，勾完這個人就不符合篩選條件了（例如正在看「單一級還沒有的
-        // 人」，勾了單一級），直接把列移除，不用整頁重畫才會消失。
-        if (curFilter && !isMissing(person, curFilter)) tr.remove();
-        else tr.style.background = isMissing(person, curFilter || 'any') ? 'var(--warn-bg)' : '';
+      if (tr && person) {
+        if (filterActive && !rowMatchesFilter(person)) tr.remove();
+        else tr.style.background = (person.active && certSetOf(person).size === 0) ? 'var(--warn-bg)' : '';
       }
     } catch (e) { toast(e.message, true); cb.checked = !cb.checked; }
     cb.disabled = false;
@@ -4254,7 +4290,39 @@ async function viewAdmin(tab) {
     viewAdmin(tab);
   };
   if (tab === 'cg' || tab === 'staff') $('#adminShowInactive').onchange = (e) => { adminShowInactive[tab] = e.target.checked; viewAdmin(tab); };
-  if (tab === 'cg' || tab === 'staff') $('#adminCertFilter').onchange = (e) => { adminCertFilter[tab] = e.target.value; viewAdmin(tab); };
+  if (tab === 'cg' || tab === 'staff') {
+    // 快捷證照統計：點一下＝用目前「已持有／未持有」方向設條件，再點一次＝取消。
+    $$('[data-quickcert]').forEach((el) => (el.onclick = () => {
+      const k = el.dataset.quickcert;
+      if (certFilter.conditions[k] === certFilter.quickMode) delete certFilter.conditions[k];
+      else certFilter.conditions[k] = certFilter.quickMode;
+      viewAdmin(tab);
+    }));
+    $$('[data-quickmode]').forEach((btn) => (btn.onclick = () => { certFilter.quickMode = btn.dataset.quickmode; viewAdmin(tab); }));
+    if ($('#adminFilterClearInline')) $('#adminFilterClearInline').onclick = () => { certFilter.conditions = {}; certFilter.noneAny = false; viewAdmin(tab); };
+    // 進階篩選 popover：選單/勾選只改本地 draft，按「套用篩選」才寫回 certFilter
+    // 並重畫；「清除篩選」直接清空並重畫。點 popover 外面或按 Esc 單純關閉、不套用。
+    const popWrap = $('#advFilterWrap'); const pop = $('#advFilterPop'); const btn = $('#advFilterBtn');
+    const draft = { conditions: { ...certFilter.conditions }, noneAny: certFilter.noneAny };
+    const closePop = () => {
+      pop.style.display = 'none';
+      if (advFilterPopOutsideHandler) { document.removeEventListener('click', advFilterPopOutsideHandler); advFilterPopOutsideHandler = null; }
+    };
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const willOpen = pop.style.display === 'none';
+      closePop();
+      if (willOpen) {
+        pop.style.display = 'block';
+        advFilterPopOutsideHandler = (ev) => { if (!popWrap.contains(ev.target)) closePop(); };
+        setTimeout(() => document.addEventListener('click', advFilterPopOutsideHandler), 0);
+      }
+    };
+    $('#advNoneAny').onchange = (e) => { draft.noneAny = e.target.checked; };
+    $$('[data-advcond]').forEach((sel) => (sel.onchange = () => { draft.conditions[sel.dataset.advcond] = sel.value === 'any' ? undefined : sel.value; }));
+    $('#advApplyBtn').onclick = () => { certFilter.conditions = draft.conditions; certFilter.noneAny = draft.noneAny; closePop(); viewAdmin(tab); };
+    $('#advClearBtn').onclick = () => { certFilter.conditions = {}; certFilter.noneAny = false; closePop(); viewAdmin(tab); };
+  }
   $$('[data-save]').forEach((btn) => (btn.onclick = async () => {
     const tr = btn.closest('tr'); const b = read(tr);
     if (!b.name) { toast('名稱不能空白', true); return; }
