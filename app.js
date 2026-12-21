@@ -4145,35 +4145,45 @@ async function viewAdmin(tab) {
   // 人數動態儀表板：直接用這次已經撈回來的 rows 現場算，不用另外查資料庫或做
   // 快取——居服員＋督導加起來才一百人左右，這種分組計數本來就是毫秒等級的
   // 運算，開快取反而多一層要維護的架構，沒有實益。
-  // 特殊證照統計跟在職人數並排放在同一張儀表板卡片，比放在表格最下面更顯眼
-  // （使用者回饋：捲到表格最下面才看得到不夠清楚）；一樣只算在職人員，不受
-  // 「顯示離職/停用」勾選影響。每個證照數字本身就是快捷篩選按鈕：點一下＝用
-  // 目前「已持有／未持有」的方向設定篩選條件，再點一次＝取消；跟進階篩選的
+  // 特殊證照統計跟人力統計分成左右兩個獨立分區（人力淺灰綠、證照淺灰），各自
+  // 標題列＋等寬統計項目，視覺上明確分區但不占額外版面。一樣只算在職人員，
+  // 不受「顯示離職/停用」勾選影響。每個證照數字本身就是快捷篩選按鈕：點一下＝
+  // 用目前「已持有／未持有」的方向設定篩選條件，再點一次＝取消；跟進階篩選的
   // conditions 是同一份狀態，兩邊操作完全互通。
   const certTotalsItems = (tab === 'cg' || tab === 'staff') ? (() => {
     const activeRows = rows.filter((r) => r.active);
     return CERT_LIST.map(([k, l]) => {
       const n = activeRows.filter((r) => (certFilter.quickMode === 'have') === certSetOf(r).has(k)).length;
       const selected = certFilter.conditions[k] === certFilter.quickMode;
-      return `<div data-quickcert="${k}" title="${esc(l)}" style="text-align:center;cursor:pointer;padding:4px 10px;border-radius:8px;${selected ? 'background:var(--accent-l)' : ''}">
-        <div class="small ${selected ? '' : 'muted'}" style="${selected ? 'color:var(--accent-d);font-weight:500' : ''}">${esc(CERT_ABBR[k])}</div>
-        <div id="certTot-${tab}-${k}" style="font-size:26px;font-weight:700;${selected ? 'color:var(--accent-d)' : ''}">${n}</div>
+      // 未持有模式下，非零且沒被選取篩選的數字用低飽和度琥珀色提醒；選取狀態
+      // （淺綠底、深綠字）優先權比琥珀色提醒高。
+      const numColor = selected ? 'var(--accent-d)' : (certFilter.quickMode === 'missing' && n > 0) ? 'var(--warn)' : 'var(--ink)';
+      return `<div data-quickcert="${k}" title="${esc(l)}" style="text-align:center;cursor:pointer;padding:6px 2px;border-radius:8px;${selected ? 'background:var(--accent-l)' : ''}">
+        <div class="small" style="color:${selected ? 'var(--accent-d)' : 'var(--muted)'};white-space:nowrap">${esc(CERT_ABBR[k])}</div>
+        <div id="certTot-${tab}-${k}" style="font-size:22px;font-weight:700;color:${numColor}">${n}</div>
       </div>`;
     }).join('');
   })() : '';
   const regionDashboard = (tab === 'cg' || tab === 'staff')
-    ? `<div class="card" style="margin-bottom:16px"><div style="display:flex;flex-wrap:wrap;gap:16px 40px;align-items:flex-start">
-        <div style="text-align:center"><div class="small muted">在職總人數</div><div style="font-size:26px;font-weight:700">${rows.filter((r) => r.active).length}</div></div>
-        ${REGIONS.map((reg) => `<div style="text-align:center"><div class="small muted">${esc(reg)}</div><div style="font-size:26px;font-weight:700">${rows.filter((r) => r.active && r.region === reg).length}</div></div>`).join('')}
-        <div style="border-left:1px solid var(--line);margin:2px 0"></div>
-        <div>
-          <div class="seg" role="group" aria-label="證照統計方式" style="margin-bottom:8px">
-            <button type="button" data-quickmode="have" class="${certFilter.quickMode === 'have' ? 'on' : ''}">已持有</button>
-            <button type="button" data-quickmode="missing" class="${certFilter.quickMode === 'missing' ? 'on' : ''}">未持有</button>
+    ? `<div style="display:flex;flex-wrap:wrap;gap:12px;margin-bottom:16px;align-items:stretch">
+        <div style="flex:1 1 200px;max-width:260px;background:var(--chip);border-radius:12px;padding:14px 16px">
+          <div class="small muted" style="font-weight:500;margin-bottom:12px">人力統計</div>
+          <div style="display:flex;gap:8px">
+            <div style="flex:1;text-align:center"><div class="small muted" style="white-space:nowrap">在職總人數</div><div style="font-size:22px;font-weight:700">${rows.filter((r) => r.active).length}</div></div>
+            ${REGIONS.map((reg) => `<div style="flex:1;text-align:center"><div class="small muted">${esc(reg)}</div><div style="font-size:22px;font-weight:700">${rows.filter((r) => r.active && r.region === reg).length}</div></div>`).join('')}
           </div>
-          <div style="display:flex;flex-wrap:wrap;gap:4px 20px">${certTotalsItems}</div>
         </div>
-      </div></div>` : '';
+        <div style="flex:3 1 420px;background:#F2F2F1;border-radius:12px;padding:14px 16px">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+            <div class="small muted" style="font-weight:500">證照統計</div>
+            <div class="seg" role="group" aria-label="證照統計方式">
+              <button type="button" data-quickmode="have" class="${certFilter.quickMode === 'have' ? 'on' : ''}">已持有</button>
+              <button type="button" data-quickmode="missing" class="${certFilter.quickMode === 'missing' ? 'on' : ''}">未持有</button>
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:4px">${certTotalsItems}</div>
+        </div>
+      </div>` : '';
   // 離職/停用人員預設隱藏（跟居服員稽核/個督檢核一致），勾選「顯示離職」才展開。
   const baseRows = (tab === 'cg' || tab === 'staff') ? rows.filter((r) => adminShowInactive[tab] || r.active) : rows;
   // 快捷（conditions 裡設成跟目前 quickMode 同方向的那幾張）跟進階篩選共用同一組
