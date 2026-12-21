@@ -49,6 +49,8 @@ const CERT_LIST = [
   ['airway_suction', '人工氣道管內分泌物之清潔、抽吸與移除訓練'],
   ['oral_suction', '口腔內（懸雍垂之前）分泌物之清潔、抽吸與移除訓練'],
 ];
+// 管理頁面欄位太多放不下全名，表頭用這份縮寫＋title 顯示全名（滑鼠停留看得到）。
+const CERT_ABBR = { cna3: '丙級', dementia20: '失智20', disability_core: '身心障礙', ltc_home_care: '居家照護', airway_suction: '氣道管路', oral_suction: '口腔' };
 const STATUSES = ['問案中', '成案', '未成案'];
 
 function toast(msg, isErr = false) {
@@ -83,39 +85,6 @@ function confirmBox(text, okLabel = '確定', danger = false) {
         $('[data-yes]', m).onclick = () => finish(true, close);
       }, () => finish(false));
   });
-}
-
-// 居服員／居督共用的「特殊訓練證照」勾選彈窗：見 CERT_LIST／special_certificates。
-// 有勾的存一筆（存在＝取得），取消勾的就刪掉那一筆，不是存 true/false。
-function openCertsModal(ptype, id, name, certSet, onSaved) {
-  modal(`<h2>${esc(name)}　特殊訓練證照</h2>
-    <form class="stack" id="certform">
-      ${CERT_LIST.map(([k, l]) => `<label class="inline-check"><input type="checkbox" name="${k}"${certSet.has(k) ? ' checked' : ''}> ${esc(l)}</label>`).join('')}
-      <div class="acts"><button type="button" class="btn" data-no>關閉</button><button type="submit" class="btn primary">儲存</button></div>
-    </form>`,
-    (m, close) => {
-      $('[data-no]', m).onclick = close;
-      $('#certform', m).onsubmit = async (e) => {
-        e.preventDefault();
-        const btn = $('button[type=submit]', m); btn.disabled = true;
-        try {
-          const checked = CERT_LIST.filter(([k]) => e.target[k].checked).map(([k]) => k);
-          const toAdd = checked.filter((k) => !certSet.has(k));
-          const toRemove = [...certSet].filter((k) => !checked.includes(k));
-          for (const k of toAdd) {
-            const patch = { cert_key: k, updated_by_name: me.name };
-            if (ptype === 'staff') patch.staff_id = id; else patch.caregiver_id = id;
-            await db.upsert('special_certificates', patch, 'person_key,cert_key');
-          }
-          for (const k of toRemove) {
-            const idField = ptype === 'staff' ? 'staff_id' : 'caregiver_id';
-            const rows = await db.all('special_certificates', { cert_key: `eq.${k}`, [idField]: `eq.${id}` });
-            for (const r of rows) await db.remove('special_certificates', r.id);
-          }
-          toast('已儲存'); close(); onSaved();
-        } catch (e2) { toast(e2.message, true); btn.disabled = false; }
-      };
-    });
 }
 
 /* ================= 登入 ================= */
@@ -4112,8 +4081,8 @@ async function viewAdmin(tab) {
     const dir = adminCodeSortDir[tab] === 'asc' ? 1 : -1;
     rows.sort((a, b) => dir * (a.code || '').localeCompare(b.code || '', undefined, { numeric: true }));
   }
-  // 特殊訓練證照：跟 cg/staff 一起撈，畫面上用一顆「特殊證照 (x/6)」按鈕開彈窗勾選，
-  // 不用另外展成 6 欄 checkbox（已經夠多欄了）。見 CERT_LIST／openCertsModal。
+  // 特殊訓練證照：跟 cg/staff 一起撈，畫成 6 欄小 checkbox（見 certTh／certCells），
+  // 勾了就直接存檔，一目了然不用點進去才看得到。
   const certMap = new Map();
   if (tab === 'cg' || tab === 'staff') {
     (await db.all('special_certificates')).forEach((r) => {
@@ -4128,21 +4097,25 @@ async function viewAdmin(tab) {
   // 主責居督下拉：列出在職、非行政角色的人員，跟家電訪稽核「主責督導」篩選
   // 用同一個條件（有設定區域的人，涵蓋兼任區域督導工作的管理者）。
   const leadSupSel = (cur) => `<select name="lead_supervisor_staff_id">${opt('', '—', cur || '')}${L.staff.filter((s) => s.active && s.role !== 'clerk' && s.region).map((s) => opt(s.id, s.name, cur || '')).join('')}</select>`;
-  const certsCell = (r, ptype) => {
-    if (!r.id) return '<td class="small muted">先新增後才能勾選</td>';
+  // 特殊證照直接用一排小 checkbox 顯示、勾了就馬上存檔，不用另外點開視窗才看得到
+  // 或才能改——跟 Excel 打勾表一樣一目了然（見 CERT_ABBR：欄位太窄放不下全名，
+  // 表頭縮寫、滑鼠停留看全名）。
+  const certTh = CERT_LIST.map(([k, l]) => `<th style="width:46px;text-align:center" title="${esc(l)}">${esc(CERT_ABBR[k])}</th>`).join('');
+  const certCells = (r, ptype) => {
+    if (!r.id) return CERT_LIST.map(() => '<td class="small muted" style="text-align:center">—</td>').join('');
     const pk = `${ptype === 'staff' ? 's' : 'c'}${r.id}`;
-    const n = certMap.get(pk)?.size || 0;
-    return `<td><button type="button" class="link" data-certs="${ptype}:${r.id}">特殊證照（${n}/${CERT_LIST.length}）</button></td>`;
+    const has = certMap.get(pk) || new Set();
+    return CERT_LIST.map(([k, l]) => `<td style="text-align:center"><input type="checkbox" data-cert="${ptype}:${r.id}:${k}" title="${esc(l)}" ${has.has(k) ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--accent)"></td>`).join('');
   };
   const codeTh = (w) => `<th id="th-admincode" style="width:${w};cursor:pointer;user-select:none" title="點擊排序">員編 <span class="small muted">${adminCodeSortDir[tab] === 'asc' ? '▲' : '▼'}</span></th>`;
   const head = isOpt ? '<th>名稱</th><th style="width:110px">排序</th>'
     : tab === 'sc' ? '<th style="width:110px">代碼</th><th>名稱</th><th style="width:110px">排序</th>'
-      : tab === 'cg' ? `${codeTh('130px')}<th>姓名</th><th style="width:140px">身分證字號</th><th style="width:130px">區域</th><th style="width:130px">到職日</th><th style="width:130px">離職日</th><th style="width:140px">主責居督</th><th style="width:130px">小卡效期起</th><th style="width:130px">小卡效期迄</th><th style="width:140px">特殊證照</th>`
-        : `${codeTh('130px')}<th>姓名</th><th style="width:130px">區域</th><th style="width:130px">角色</th><th style="width:130px">到職日</th><th style="width:130px">離職日</th><th style="width:130px">小卡效期起</th><th style="width:130px">小卡效期迄</th><th style="width:140px">特殊證照</th><th>登入帳號</th>`;
+      : tab === 'cg' ? `${codeTh('100px')}<th style="width:80px">姓名</th><th style="width:140px">身分證字號</th><th style="width:90px">區域</th><th style="width:124px">到職日</th><th style="width:124px">離職日</th><th style="width:110px">主責居督</th><th style="width:124px">小卡效期起</th><th style="width:124px">小卡效期迄</th>${certTh}`
+        : `${codeTh('100px')}<th style="width:80px">姓名</th><th style="width:90px">區域</th><th style="width:90px">角色</th><th style="width:124px">到職日</th><th style="width:124px">離職日</th><th style="width:124px">小卡效期起</th><th style="width:124px">小卡效期迄</th>${certTh}<th>登入帳號</th>`;
   const cells = (r) => isOpt ? `<td><input type="text" name="name" value="${esc(r.name)}" aria-label="名稱"></td><td><input type="number" name="sort" value="${r.sort}" aria-label="排序"></td>`
     : tab === 'sc' ? `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="代碼"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="名稱"></td><td><input type="number" name="sort" value="${r.sort}" aria-label="排序"></td>`
-      : tab === 'cg' ? `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名"></td><td><input type="text" name="national_id" value="${esc(r.national_id || '')}" aria-label="身分證字號"></td><td>${regionSel('region', r.region)}</td><td><input type="date" name="hire_date" value="${esc(r.hire_date || '')}" aria-label="到職日"></td><td><input type="date" name="resign_date" value="${esc(r.resign_date || '')}" aria-label="離職日"></td><td>${leadSupSel(r.lead_supervisor_staff_id)}</td><td><input type="date" name="card_valid_from" value="${esc(r.card_valid_from || '')}" aria-label="小卡效期起"></td><td><input type="date" name="card_valid_to" value="${esc(r.card_valid_to || '')}" aria-label="小卡效期迄"></td>${certsCell(r, 'cg')}`
-        : `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名"></td><td>${regionSel('region', r.region)}</td><td>${roleSel(r.role)}</td><td><input type="date" name="hire_date" value="${esc(r.hire_date || '')}" aria-label="到職日"></td><td><input type="date" name="resign_date" value="${esc(r.resign_date || '')}" aria-label="離職日"></td><td><input type="date" name="card_valid_from" value="${esc(r.card_valid_from || '')}" aria-label="小卡效期起"></td><td><input type="date" name="card_valid_to" value="${esc(r.card_valid_to || '')}" aria-label="小卡效期迄"></td>${certsCell(r, 'staff')}<td class="small">${
+      : tab === 'cg' ? `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編" style="width:90px"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名" style="width:70px"></td><td><input type="text" name="national_id" value="${esc(r.national_id || '')}" aria-label="身分證字號"></td><td>${regionSel('region', r.region)}</td><td><input type="date" name="hire_date" value="${esc(r.hire_date || '')}" aria-label="到職日"></td><td><input type="date" name="resign_date" value="${esc(r.resign_date || '')}" aria-label="離職日"></td><td>${leadSupSel(r.lead_supervisor_staff_id)}</td><td><input type="date" name="card_valid_from" value="${esc(r.card_valid_from || '')}" aria-label="小卡效期起"></td><td><input type="date" name="card_valid_to" value="${esc(r.card_valid_to || '')}" aria-label="小卡效期迄"></td>${certCells(r, 'cg')}`
+        : `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編" style="width:90px"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名" style="width:70px"></td><td>${regionSel('region', r.region)}</td><td>${roleSel(r.role)}</td><td><input type="date" name="hire_date" value="${esc(r.hire_date || '')}" aria-label="到職日"></td><td><input type="date" name="resign_date" value="${esc(r.resign_date || '')}" aria-label="離職日"></td><td><input type="date" name="card_valid_from" value="${esc(r.card_valid_from || '')}" aria-label="小卡效期起"></td><td><input type="date" name="card_valid_to" value="${esc(r.card_valid_to || '')}" aria-label="小卡效期迄"></td>${certCells(r, 'staff')}<td class="small">${
             r.user_id
               ? `已連結${isDirector() ? ` <button type="button" class="link" data-acct="reset" data-id="${r.id}">重設密碼</button>` : ''}${isAdmin() ? ` <button type="button" class="link" style="color:var(--bad)" data-acct="delete" data-id="${r.id}">刪除帳號</button>` : ''}`
               : `<span class="faint">未連結</span>${isDirector() && r.id ? ` <button type="button" class="link" data-acct="create" data-id="${r.id}">建立帳號</button>` : ''}`
@@ -4202,13 +4175,23 @@ async function viewAdmin(tab) {
   if (tab === 'cg' || tab === 'staff') $$('[name=resign_date]').forEach((input) => (input.oninput = () => {
     if (input.value) { const tr = input.closest('tr'); const activeCb = $('[name=active]', tr); if (activeCb) activeCb.checked = false; }
   }));
-  if (tab === 'cg' || tab === 'staff') $$('[data-certs]').forEach((btn) => (btn.onclick = () => {
-    const [ptype, idStr] = btn.dataset.certs.split(':');
+  if (tab === 'cg' || tab === 'staff') $$('[data-cert]').forEach((cb) => (cb.onchange = async () => {
+    const [ptype, idStr, key] = cb.dataset.cert.split(':');
     const id = Number(idStr);
-    const tr = btn.closest('tr');
-    const name = $('[name=name]', tr).value.trim();
-    const pk = `${ptype === 'staff' ? 's' : 'c'}${id}`;
-    openCertsModal(ptype, id, name, new Set(certMap.get(pk) || []), () => viewAdmin(tab));
+    cb.disabled = true;
+    try {
+      if (cb.checked) {
+        const patch = { cert_key: key, updated_by_name: me.name };
+        if (ptype === 'staff') patch.staff_id = id; else patch.caregiver_id = id;
+        await db.upsert('special_certificates', patch, 'person_key,cert_key');
+      } else {
+        const idField = ptype === 'staff' ? 'staff_id' : 'caregiver_id';
+        const rows = await db.all('special_certificates', { cert_key: `eq.${key}`, [idField]: `eq.${id}` });
+        for (const row of rows) await db.remove('special_certificates', row.id);
+      }
+      toast('已更新');
+    } catch (e) { toast(e.message, true); cb.checked = !cb.checked; }
+    cb.disabled = false;
   }));
   if (tab === 'cg' || tab === 'staff') $('#th-admincode').onclick = () => {
     adminCodeSortDir[tab] = adminCodeSortDir[tab] === 'asc' ? 'desc' : 'asc';
