@@ -4130,26 +4130,26 @@ async function viewAdmin(tab) {
   // 人數動態儀表板：直接用這次已經撈回來的 rows 現場算，不用另外查資料庫或做
   // 快取——居服員＋督導加起來才一百人左右，這種分組計數本來就是毫秒等級的
   // 運算，開快取反而多一層要維護的架構，沒有實益。
+  // 特殊證照總計跟在職人數並排放在同一張儀表板卡片，比放在表格最下面更顯眼
+  // （使用者回饋：捲到表格最下面才看得到不夠清楚）；一樣只算在職人員，不受
+  // 「顯示離職/停用」勾選影響。
+  const certTotalsItems = (tab === 'cg' || tab === 'staff') ? (() => {
+    const activeRows = rows.filter((r) => r.active);
+    return CERT_LIST.map(([k, l]) => {
+      const n = activeRows.filter((r) => certMap.get(`${tab === 'staff' ? 's' : 'c'}${r.id}`)?.has(k)).length;
+      return `<div title="${esc(l)}"><div class="small muted">${esc(CERT_ABBR[k])}</div><div style="font-size:26px;font-weight:700">${n}</div></div>`;
+    }).join('');
+  })() : '';
   const regionDashboard = (tab === 'cg' || tab === 'staff')
     ? `<div class="card" style="margin-bottom:16px"><div style="display:flex;flex-wrap:wrap;gap:16px 40px">
         <div><div class="small muted">在職總人數</div><div style="font-size:26px;font-weight:700">${rows.filter((r) => r.active).length}</div></div>
         ${REGIONS.map((reg) => `<div><div class="small muted">${esc(reg)}</div><div style="font-size:26px;font-weight:700">${rows.filter((r) => r.active && r.region === reg).length}</div></div>`).join('')}
+        <div style="border-left:1px solid var(--line);margin:2px 0"></div>
+        ${certTotalsItems}
       </div></div>` : '';
   // 離職/停用人員預設隱藏（跟居服員稽核/個督檢核一致），勾選「顯示離職」才展開。
   const displayRows = (tab === 'cg' || tab === 'staff') ? rows.filter((r) => adminShowInactive[tab] || r.active) : rows;
   const inactiveCount = (tab === 'cg' || tab === 'staff') ? rows.filter((r) => !r.active).length : 0;
-  // 特殊證照總計：只算在職人員（跟報表中心 google月報的證照取得人數算法一致），
-  // 不受「顯示離職/停用」勾選影響，離職人員的歷史勾選不計入目前完成人數。
-  const certTotalsRow = (tab === 'cg' || tab === 'staff') ? (() => {
-    const activeRows = rows.filter((r) => r.active);
-    const preCols = tab === 'cg' ? 9 : 8;
-    const postCols = (tab === 'cg' ? 2 : 3) + (canDelete ? 1 : 0);
-    const certTds = CERT_LIST.map(([k]) => {
-      const n = activeRows.filter((r) => certMap.get(`${tab === 'staff' ? 's' : 'c'}${r.id}`)?.has(k)).length;
-      return `<td style="text-align:center">${n}</td>`;
-    }).join('');
-    return `<tfoot><tr><td colspan="${preCols}"><strong>目前在職完成人數（共 ${activeRows.length} 人）</strong></td>${certTds}<td colspan="${postCols}"></td></tr></tfoot>`;
-  })() : '';
   $('#main').innerHTML = `
   <div class="head"><div><h1>管理</h1><div class="muted small" style="margin-top:4px">選項不刪除，不用的改成停用；停用後不會出現在下拉選單，但舊紀錄仍保留。${canDelete ? '居服員／督導如果是輸入錯誤（非離職），管理者可以直接刪除。' : ''}</div></div></div>
   <nav class="tabs admin-tabs" aria-label="管理項目">${adminTabsHtml(tab)}</nav>
@@ -4160,7 +4160,7 @@ async function viewAdmin(tab) {
     <thead><tr>${head}<th style="width:80px">啟用</th><th style="width:90px"></th>${canDelete ? '<th style="width:70px"></th>' : ''}</tr></thead>
     <tbody>${displayRows.map((r) => `<tr data-id="${r.id}">${cells(r)}<td><input type="checkbox" name="active" ${r.active ? 'checked' : ''} aria-label="啟用" style="width:20px;height:20px;accent-color:var(--accent)"></td><td><button type="button" class="btn small" data-save>儲存</button></td>${canDelete ? `<td><button type="button" class="link" style="color:var(--bad)" data-del="${r.id}">刪除</button></td>` : ''}</tr>`).join('')}
       <tr data-new>${cells({ name: '', sort: (rows.length ? Math.max(...rows.map((r) => r.sort || 0)) + 1 : 1), role: 'supervisor', region: tab === 'cg' || tab === 'staff' ? (me.region || '') : '' })}<td><input type="checkbox" name="active" checked aria-label="啟用" style="width:20px;height:20px;accent-color:var(--accent)"></td><td><button type="button" class="btn small primary" data-add>新增</button></td>${canDelete ? '<td></td>' : ''}</tr>
-    </tbody>${certTotalsRow}</table></div>
+    </tbody></table></div>
   <div id="ua-extra"></div>`;
   const read = (tr) => {
     const b = { name: $('[name=name]', tr).value.trim(), active: $('[name=active]', tr).checked };
