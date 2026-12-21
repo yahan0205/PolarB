@@ -4092,8 +4092,8 @@ async function viewAdmin(tab) {
     });
   }
   const isOpt = !['cg', 'staff', 'sc'].includes(tab);
-  const regionSel = (name, cur) => `<select name="${name}">${opt('', '—', cur)}${REGIONS.map((r) => opt(r, r, cur)).join('')}</select>`;
-  const roleSel = (cur) => `<select name="role">${[['supervisor', '督導'], ['director', '主任'], ['admin', '管理者'], ['clerk', '行政']].map(([v, l]) => opt(v, l, cur)).join('')}</select>`;
+  const regionSel = (name, cur) => `<select name="${name}" style="width:100%">${opt('', '—', cur)}${REGIONS.map((r) => opt(r, r, cur)).join('')}</select>`;
+  const roleSel = (cur) => `<select name="role" style="width:100%">${[['supervisor', '督導'], ['director', '主任'], ['admin', '管理者'], ['clerk', '行政']].map(([v, l]) => opt(v, l, cur)).join('')}</select>`;
   // 主責居督下拉：列出在職、非行政角色的人員，跟家電訪稽核「主責督導」篩選
   // 用同一個條件（有設定區域的人，涵蓋兼任區域督導工作的管理者）。
   const leadSupSel = (cur) => `<select name="lead_supervisor_staff_id">${opt('', '—', cur || '')}${L.staff.filter((s) => s.active && s.role !== 'clerk' && s.region).map((s) => opt(s.id, s.name, cur || '')).join('')}</select>`;
@@ -4110,8 +4110,8 @@ async function viewAdmin(tab) {
   const codeTh = (w) => `<th id="th-admincode" style="width:${w};cursor:pointer;user-select:none" title="點擊排序">員編 <span class="small muted">${adminCodeSortDir[tab] === 'asc' ? '▲' : '▼'}</span></th>`;
   const head = isOpt ? '<th>名稱</th><th style="width:110px">排序</th>'
     : tab === 'sc' ? '<th style="width:110px">代碼</th><th>名稱</th><th style="width:110px">排序</th>'
-      : tab === 'cg' ? `${codeTh('100px')}<th style="width:80px">姓名</th><th style="width:140px">身分證字號</th><th style="width:90px">區域</th><th style="width:124px">到職日</th><th style="width:124px">離職日</th><th style="width:110px">主責居督</th><th style="width:124px">小卡效期起</th><th style="width:124px">小卡效期迄</th>${certTh}`
-        : `${codeTh('100px')}<th style="width:80px">姓名</th><th style="width:90px">區域</th><th style="width:90px">角色</th><th style="width:124px">到職日</th><th style="width:124px">離職日</th><th style="width:124px">小卡效期起</th><th style="width:124px">小卡效期迄</th>${certTh}<th>登入帳號</th>`;
+      : tab === 'cg' ? `${codeTh('100px')}<th style="width:80px">姓名</th><th style="width:140px">身分證字號</th><th style="width:110px">區域</th><th style="width:124px">到職日</th><th style="width:124px">離職日</th><th style="width:110px">主責居督</th><th style="width:124px">小卡效期起</th><th style="width:124px">小卡效期迄</th>${certTh}`
+        : `${codeTh('100px')}<th style="width:80px">姓名</th><th style="width:110px">區域</th><th style="width:110px">角色</th><th style="width:124px">到職日</th><th style="width:124px">離職日</th><th style="width:124px">小卡效期起</th><th style="width:124px">小卡效期迄</th>${certTh}<th>登入帳號</th>`;
   const cells = (r) => isOpt ? `<td><input type="text" name="name" value="${esc(r.name)}" aria-label="名稱"></td><td><input type="number" name="sort" value="${r.sort}" aria-label="排序"></td>`
     : tab === 'sc' ? `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="代碼"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="名稱"></td><td><input type="number" name="sort" value="${r.sort}" aria-label="排序"></td>`
       : tab === 'cg' ? `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編" style="width:90px"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名" style="width:70px"></td><td><input type="text" name="national_id" value="${esc(r.national_id || '')}" aria-label="身分證字號"></td><td>${regionSel('region', r.region)}</td><td><input type="date" name="hire_date" value="${esc(r.hire_date || '')}" aria-label="到職日"></td><td><input type="date" name="resign_date" value="${esc(r.resign_date || '')}" aria-label="離職日"></td><td>${leadSupSel(r.lead_supervisor_staff_id)}</td><td><input type="date" name="card_valid_from" value="${esc(r.card_valid_from || '')}" aria-label="小卡效期起"></td><td><input type="date" name="card_valid_to" value="${esc(r.card_valid_to || '')}" aria-label="小卡效期迄"></td>${certCells(r, 'cg')}`
