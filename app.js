@@ -4137,7 +4137,7 @@ async function viewAdmin(tab) {
     const activeRows = rows.filter((r) => r.active);
     return CERT_LIST.map(([k, l]) => {
       const n = activeRows.filter((r) => certMap.get(`${tab === 'staff' ? 's' : 'c'}${r.id}`)?.has(k)).length;
-      return `<div title="${esc(l)}" style="text-align:center"><div class="small muted">${esc(CERT_ABBR[k])}</div><div style="font-size:26px;font-weight:700">${n}</div></div>`;
+      return `<div title="${esc(l)}" style="text-align:center"><div class="small muted">${esc(CERT_ABBR[k])}</div><div id="certTot-${tab}-${k}" style="font-size:26px;font-weight:700">${n}</div></div>`;
     }).join('');
   })() : '';
   const regionDashboard = (tab === 'cg' || tab === 'staff')
@@ -4203,6 +4203,13 @@ async function viewAdmin(tab) {
         for (const row of rows) await db.remove('special_certificates', row.id);
       }
       toast('已更新');
+      // 動態儀表板卡片是畫面一開始就算好的靜態數字，勾／取消勾選不會自動跟著變，
+      // 這裡直接把對應證照的計數 +1/-1（只有在職人員才計入，跟卡片本身算法一致）。
+      const person = rows.find((r) => r.id === id);
+      if (person?.active) {
+        const el = $(`#certTot-${tab}-${key}`);
+        if (el) el.textContent = Number(el.textContent) + (cb.checked ? 1 : -1);
+      }
     } catch (e) { toast(e.message, true); cb.checked = !cb.checked; }
     cb.disabled = false;
   }));
