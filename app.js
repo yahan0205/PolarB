@@ -437,7 +437,7 @@ async function render() {
     else if (h === '#/cases' && canSeePage('cases')) await viewCases();
     else if (h === '#/report' && canSeePage('report')) await viewReport();
     else if ((m = h.match(/^#\/stats(?:\/(overview|monthly|reconciliation|edu_credit|meeting))?$/)) && canSeePage('stats')) await viewStats(m[1]);
-    else if ((m = h.match(/^#\/reports(?:\/(a3|a11|b72|meeting))?$/)) && canSeePage('reports')) await viewReportCenter(m[1]);
+    else if ((m = h.match(/^#\/reports(?:\/(a3|a11|b72|meeting|turnover))?$/)) && canSeePage('reports')) await viewReportCenter(m[1]);
     else if (h === '#/admin/rotation' && isAdmin()) await viewRotationAdmin();
     else if ((m = h.match(/^#\/admin(?:\/(\w+))?$/)) && canSeePage('admin')) await viewAdmin(m[1] || 'units');
     else main.innerHTML = '<div class="card empty">找不到這個頁面。<a href="#/">回問案列表</a></div>';
@@ -1498,7 +1498,7 @@ const STATS_TABS = [['overview', '派案統計'], ['monthly', '每月個案數�
 // 跟 STATS_TABS 同一個用途：導覽列（drawNav）跟頁面內的子分頁（viewReportCenter）
 // 共用這份清單，兩邊才會永遠一致。報表中心不像「統計」有逐分頁的頁面權限，
 // 三份報表都跟著 'reports' 這一個 page_key 走。
-const REPORT_TABS = [['a3', 'A3 個督檢核'], ['a11', 'A11 派案紀錄'], ['b72', 'B7-2 家電訪總表'], ['meeting', 'A3 月會團督出席']];
+const REPORT_TABS = [['a3', 'A3 個督檢核'], ['a11', 'A11 派案紀錄'], ['b72', 'B7-2 家電訪總表'], ['meeting', 'A3 月會團督出席'], ['turnover', '人力異動統計']];
 const statState = { year: new Date().getFullYear() - 1911, region: '全部', sub: 'overview' };
 async function viewStats(sub) {
   if (sub) statState.sub = sub;
@@ -5356,6 +5356,7 @@ async function drawReportCenterBody(box) {
   if (reportCenterState.sub === 'a11') await renderDispatchReport(box, repState, () => drawReportCenterBody(box), exportBtn);
   else if (reportCenterState.sub === 'b72') await drawReportB72(box, exportBtn);
   else if (reportCenterState.sub === 'meeting') await drawReportMeetingAttendance(box, exportBtn);
+  else if (reportCenterState.sub === 'turnover') await drawReportTurnover(box, exportBtn);
   else await drawReportA3(box, exportBtn);
 }
 
@@ -5657,6 +5658,70 @@ async function drawReportMeetingAttendance(box, exportBtn) {
       lines.push([p.code || '', p.name, p.roleLabel, ...cells, cells.filter((s) => s === '出席').length]);
     });
     download(`A3月會團督出席_${reportMeetingState.rocYear}年.csv`, lines);
+  };
+}
+
+/* ---- 報表中心：人力異動統計（給新北市居服月回填表單用：居服員/居督在職
+   人數、本月新進／離職、在職年資分組。只用 caregivers 既有的 hire_date／
+   resign_date 當月反推算，不額外存每月快照——到職/離職日是不會變動的歷史
+   事實，回頭看任何一個月都能算出一樣的數字。staff（居督）目前沒有到職／
+   離職日欄位，新進/離職/年資這幾格沒資料可算，只能顯示目前在職人數。 ---- */
+let reportTurnoverState = { rocYear: thisRocYearNow, rocMonth: new Date().getMonth() + 1, region: '全部' };
+function turnoverBucket(cg, selTotal) {
+  const hireTotal = rocTotalMonth(cg.hire_date);
+  const resignTotal = rocTotalMonth(cg.resign_date);
+  if (!hireTotal) return null;
+  const activeAtEnd = hireTotal <= selTotal && (!resignTotal || resignTotal > selTotal);
+  const activeLastMonthEnd = hireTotal <= selTotal - 1 && (!resignTotal || resignTotal > selTotal - 1);
+  const isNew = hireTotal === selTotal;
+  const isResigned = resignTotal === selTotal;
+  let tenure = null;
+  if (activeAtEnd) {
+    const months = selTotal - hireTotal;
+    tenure = months < 12 ? 'u1' : months < 24 ? 'y12' : months < 36 ? 'y23' : 'y3p';
+  }
+  return { activeAtEnd, activeLastMonthEnd, isNew, isResigned, tenure };
+}
+async function drawReportTurnover(box, exportBtn) {
+  const st = reportTurnoverState;
+  const selTotal = st.rocYear * 12 + st.rocMonth;
+  const cgs = L.cg.filter((c) => st.region === '全部' || c.region === st.region);
+  const buckets = cgs.map((c) => turnoverBucket(c, selTotal)).filter(Boolean);
+  const cgEnd = buckets.filter((b) => b.activeAtEnd).length;
+  const cgLastEnd = buckets.filter((b) => b.activeLastMonthEnd).length;
+  const cgNew = buckets.filter((b) => b.isNew).length;
+  const cgResigned = buckets.filter((b) => b.isResigned).length;
+  const cgTenure = { u1: 0, y12: 0, y23: 0, y3p: 0 };
+  buckets.forEach((b) => { if (b.tenure) cgTenure[b.tenure]++; });
+  const staffActive = L.staff.filter((s) => (st.region === '全部' || s.region === st.region) && s.active).length;
+  const years = []; for (let y = thisRocYearNow + 1; y >= 114; y--) years.push(y);
+  const rows = [
+    ['本月底在職人數', cgEnd, `${staffActive}（目前在職，無法回溯當月）`],
+    ['上月底在職人數', cgLastEnd, '—'],
+    ['本月新進人數', cgNew, '—'],
+    ['本月離職人數', cgResigned, '—'],
+    ['在職未滿1年人數', cgTenure.u1, '—'],
+    ['在職1年(未達2年)人數', cgTenure.y12, '—'],
+    ['在職2年(未滿3年)人數', cgTenure.y23, '—'],
+    ['在職3年(含)以上人數', cgTenure.y3p, '—'],
+  ];
+  box.innerHTML = `
+  <div class="head" style="margin-bottom:0"><div><h2 style="margin:0">人力異動統計</h2><div class="muted small" style="margin-top:4px">供新北市居服月回填表單參考；居服員數字依「管理→居服員」的到職／離職日逐月反推，居督（居家服務督導員）因為沒有到職／離職日資料，僅能顯示目前在職人數。</div></div></div>
+  <div class="card filters" style="margin-bottom:16px">
+    <div class="seg" role="group" aria-label="區域">${['全部', ...REGIONS].map((r) => `<button type="button" data-tvregion="${r}" class="${st.region === r ? 'on' : ''}">${r}</button>`).join('')}</div>
+    <label class="inline-check">民國年度 <select id="tvYear">${years.map((y) => opt(y, `${y}年`, st.rocYear)).join('')}</select></label>
+    <label class="inline-check">月份 <select id="tvMonth">${Array.from({ length: 12 }, (_, i) => opt(i + 1, `${i + 1}月`, st.rocMonth)).join('')}</select></label>
+  </div>
+  <div class="tbox"><table class="t">
+    <thead><tr><th>項目</th><th style="text-align:center">居服員(人)</th><th style="text-align:center">居督(人)</th></tr></thead>
+    <tbody>${rows.map(([label, cg, sv]) => `<tr><td>${esc(label)}</td><td style="text-align:center">${cg}</td><td style="text-align:center">${sv}</td></tr>`).join('')}</tbody>
+  </table></div>`;
+  $$('[data-tvregion]', box).forEach((el) => (el.onclick = () => { st.region = el.dataset.tvregion; drawReportTurnover(box, exportBtn); }));
+  $('#tvYear', box).onchange = (e) => { st.rocYear = Number(e.target.value); drawReportTurnover(box, exportBtn); };
+  $('#tvMonth', box).onchange = (e) => { st.rocMonth = Number(e.target.value); drawReportTurnover(box, exportBtn); };
+  exportBtn.onclick = () => {
+    const lines = [['項目', '居服員(人)', '居督(人)'], ...rows.map(([label, cg, sv]) => [label, cg, sv])];
+    download(`人力異動統計_${st.rocYear}年${st.rocMonth}月_${st.region}.csv`, lines);
   };
 }
 
