@@ -4071,6 +4071,9 @@ function adminTabsHtml(activeKey) {
 let adminCodeSortDir = { cg: 'asc', staff: 'asc' };
 // 離職/停用人員預設隱藏，跟居服員稽核/個督檢核同一套規則，勾選後才展開顯示。
 let adminShowInactive = { cg: false, staff: false };
+// 證照勾稽進度單靠肉眼掃表格很容易漏看，提供「只看尚未勾稽任何證照的人」篩選，
+// 另外也把這類列整列標黃讓它自己跳出來（不管篩選是否開啟都生效）。
+let adminShowNoCert = { cg: false, staff: false };
 async function viewAdmin(tab) {
   if (tab === 'rotation' && isAdmin()) return viewRotationAdmin();
   if (tab === 'pageperm') return viewPagePermAdmin();
@@ -4148,17 +4151,22 @@ async function viewAdmin(tab) {
         ${certTotalsItems}
       </div></div>` : '';
   // 離職/停用人員預設隱藏（跟居服員稽核/個督檢核一致），勾選「顯示離職」才展開。
-  const displayRows = (tab === 'cg' || tab === 'staff') ? rows.filter((r) => adminShowInactive[tab] || r.active) : rows;
+  // 只看在職人員：已離職的人不用再追著補證照，混進來只會讓篩選結果失真。
+  const hasAnyCert = (r) => !r.active || (certMap.get(`${tab === 'staff' ? 's' : 'c'}${r.id}`)?.size || 0) > 0;
+  const baseRows = (tab === 'cg' || tab === 'staff') ? rows.filter((r) => adminShowInactive[tab] || r.active) : rows;
+  const noCertCount = (tab === 'cg' || tab === 'staff') ? baseRows.filter((r) => !hasAnyCert(r)).length : 0;
+  const displayRows = (tab === 'cg' || tab === 'staff') && adminShowNoCert[tab] ? baseRows.filter((r) => !hasAnyCert(r)) : baseRows;
   const inactiveCount = (tab === 'cg' || tab === 'staff') ? rows.filter((r) => !r.active).length : 0;
   $('#main').innerHTML = `
   <div class="head"><div><h1>管理</h1><div class="muted small" style="margin-top:4px">選項不刪除，不用的改成停用；停用後不會出現在下拉選單，但舊紀錄仍保留。${canDelete ? '居服員／督導如果是輸入錯誤（非離職），管理者可以直接刪除。' : ''}</div></div></div>
   <nav class="tabs admin-tabs" aria-label="管理項目">${adminTabsHtml(tab)}</nav>
   ${regionDashboard}
   ${tab === 'staff' ? '<div class="card small" style="margin-bottom:16px;color:var(--ink2)">先新增人員資料並填好員編、儲存後，再用「建立帳號」設定密碼即可（登入帳號＝員編）。主任與管理者可以判定拒案、刪除紀錄、管理選項；行政僅能編輯個案清單的「結案箱年度」。</div>' : ''}
-  ${(tab === 'cg' || tab === 'staff') ? `<label class="inline-check" style="margin-bottom:12px"><input type="checkbox" id="adminShowInactive" ${adminShowInactive[tab] ? 'checked' : ''}>顯示離職/停用${inactiveCount ? ` <span class="small muted">（${inactiveCount}）</span>` : ''}</label>` : ''}
+  ${(tab === 'cg' || tab === 'staff') ? `<label class="inline-check" style="margin-bottom:12px"><input type="checkbox" id="adminShowInactive" ${adminShowInactive[tab] ? 'checked' : ''}>顯示離職/停用${inactiveCount ? ` <span class="small muted">（${inactiveCount}）</span>` : ''}</label>
+  <label class="inline-check" style="margin-bottom:12px;margin-left:16px"><input type="checkbox" id="adminShowNoCert" ${adminShowNoCert[tab] ? 'checked' : ''}>只看尚未勾稽任何證照的人${noCertCount ? ` <span class="small muted">（${noCertCount}）</span>` : ''}</label>` : ''}
   <div class="tbox"><table class="t" style="min-width:640px">
     <thead><tr>${head}<th style="width:80px">啟用</th><th style="width:90px"></th>${canDelete ? '<th style="width:70px"></th>' : ''}</tr></thead>
-    <tbody>${displayRows.map((r) => `<tr data-id="${r.id}">${cells(r)}<td><input type="checkbox" name="active" ${r.active ? 'checked' : ''} aria-label="啟用" style="width:20px;height:20px;accent-color:var(--accent)"></td><td><button type="button" class="btn small" data-save>儲存</button></td>${canDelete ? `<td><button type="button" class="link" style="color:var(--bad)" data-del="${r.id}">刪除</button></td>` : ''}</tr>`).join('')}
+    <tbody>${displayRows.map((r) => `<tr data-id="${r.id}"${(tab === 'cg' || tab === 'staff') && !hasAnyCert(r) ? ' style="background:var(--warn-bg)"' : ''}>${cells(r)}<td><input type="checkbox" name="active" ${r.active ? 'checked' : ''} aria-label="啟用" style="width:20px;height:20px;accent-color:var(--accent)"></td><td><button type="button" class="btn small" data-save>儲存</button></td>${canDelete ? `<td><button type="button" class="link" style="color:var(--bad)" data-del="${r.id}">刪除</button></td>` : ''}</tr>`).join('')}
       <tr data-new>${cells({ name: '', sort: (rows.length ? Math.max(...rows.map((r) => r.sort || 0)) + 1 : 1), role: 'supervisor', region: tab === 'cg' || tab === 'staff' ? (me.region || '') : '' })}<td><input type="checkbox" name="active" checked aria-label="啟用" style="width:20px;height:20px;accent-color:var(--accent)"></td><td><button type="button" class="btn small primary" data-add>新增</button></td>${canDelete ? '<td></td>' : ''}</tr>
     </tbody></table></div>
   <div id="ua-extra"></div>`;
@@ -4204,12 +4212,18 @@ async function viewAdmin(tab) {
       }
       toast('已更新');
       // 動態儀表板卡片是畫面一開始就算好的靜態數字，勾／取消勾選不會自動跟著變，
-      // 這裡直接把對應證照的計數 +1/-1（只有在職人員才計入，跟卡片本身算法一致）。
+      // 這裡直接把對應證照的計數 +1/-1（只有在職人員才計入，跟卡片本身算法一致）；
+      // 同步更新 certMap 跟整列的「尚未勾稽」黃底提示，不用整頁重畫。
+      const pk = `${ptype === 'staff' ? 's' : 'c'}${id}`;
+      if (!certMap.has(pk)) certMap.set(pk, new Set());
+      if (cb.checked) certMap.get(pk).add(key); else certMap.get(pk).delete(key);
       const person = rows.find((r) => r.id === id);
       if (person?.active) {
         const el = $(`#certTot-${tab}-${key}`);
         if (el) el.textContent = Number(el.textContent) + (cb.checked ? 1 : -1);
       }
+      const tr = cb.closest('tr');
+      if (tr) tr.style.background = (!person?.active || certMap.get(pk).size) ? '' : 'var(--warn-bg)';
     } catch (e) { toast(e.message, true); cb.checked = !cb.checked; }
     cb.disabled = false;
   }));
@@ -4218,6 +4232,7 @@ async function viewAdmin(tab) {
     viewAdmin(tab);
   };
   if (tab === 'cg' || tab === 'staff') $('#adminShowInactive').onchange = (e) => { adminShowInactive[tab] = e.target.checked; viewAdmin(tab); };
+  if (tab === 'cg' || tab === 'staff') $('#adminShowNoCert').onchange = (e) => { adminShowNoCert[tab] = e.target.checked; viewAdmin(tab); };
   $$('[data-save]').forEach((btn) => (btn.onclick = async () => {
     const tr = btn.closest('tr'); const b = read(tr);
     if (!b.name) { toast('名稱不能空白', true); return; }
