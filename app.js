@@ -4167,14 +4167,14 @@ async function viewAdmin(tab) {
   const regionDashboard = (tab === 'cg' || tab === 'staff')
     ? `<div style="display:flex;flex-wrap:wrap;gap:12px;margin-bottom:16px;align-items:stretch">
         <div style="flex:1 1 200px;max-width:260px;background:var(--chip);border-radius:12px;padding:14px 16px">
-          <div class="small muted" style="font-weight:500;margin-bottom:12px">人力統計</div>
+          <div class="small muted" style="font-weight:500;margin-bottom:12px;min-height:28px;display:flex;align-items:center">人力統計</div>
           <div style="display:flex;gap:8px">
-            <div style="flex:1;text-align:center"><div class="small muted" style="white-space:nowrap">在職總人數</div><div style="font-size:22px;font-weight:700">${rows.filter((r) => r.active).length}</div></div>
-            ${REGIONS.map((reg) => `<div style="flex:1;text-align:center"><div class="small muted">${esc(reg)}</div><div style="font-size:22px;font-weight:700">${rows.filter((r) => r.active && r.region === reg).length}</div></div>`).join('')}
+            <div style="flex:1;text-align:center;padding:6px 2px"><div class="small muted" style="white-space:nowrap">在職總人數</div><div style="font-size:22px;font-weight:700">${rows.filter((r) => r.active).length}</div></div>
+            ${REGIONS.map((reg) => `<div style="flex:1;text-align:center;padding:6px 2px"><div class="small muted">${esc(reg)}</div><div style="font-size:22px;font-weight:700">${rows.filter((r) => r.active && r.region === reg).length}</div></div>`).join('')}
           </div>
         </div>
         <div style="flex:3 1 420px;background:#F2F2F1;border-radius:12px;padding:14px 16px">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;min-height:28px">
             <div class="small muted" style="font-weight:500">證照統計</div>
             <div class="seg" role="group" aria-label="證照統計方式">
               <button type="button" data-quickmode="have" class="${certFilter.quickMode === 'have' ? 'on' : ''}">已持有</button>
