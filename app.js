@@ -3223,7 +3223,7 @@ async function loadCaseRosterBase() {
     db.all('case_roster', {}),
     db.all('rk_visit_imports', { order: 'imported_at.desc' }),
     db.all('unit_abbrs', {}),
-    db.all('inquiries', { status: 'eq.成案', select: 'lead_staff_id,contract_date' }),
+    db.all('inquiries', { status: 'eq.成案', select: 'lead_staff_id,contract_date,client_name,case_no' }),
   ]);
   // 同一身分證字號可能有多筆 case_roster（結案後重新開案），收集成陣列而不是
   // 直接覆蓋，見 auditCases() 開頭的說明。
@@ -3232,14 +3232,29 @@ async function loadCaseRosterBase() {
   const unitLabel = makeUnitLabelResolver(abbrs, L.units);
   const todayMonth = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
   const latestVisitImportAt = visitBatches[0]?.imported_at || null;
-  // 「當月簽約數」來源是問案功能（不是個案清單）：成案且簽約日落在本月的筆數，依主責督導歸戶。
+  const signedRecords = confirmedInquiries.filter((r) => r.lead_staff_id && r.contract_date);
+  // 「當月簽約數」來源是問案功能（不是個案清單）：成案且簽約日落在本月的筆數，依主責督導歸戶；
+  // 同時留著每一筆的 client_name/case_no，給數字 hover 顯示是哪幾案。簽約數歷史表格則依
+  // 「主責督導＋簽約月份」分組、不受月份篩選限制，才留得住以前月份的資料；用督導「姓名」
+  // 當 key（不是 staff_id）是因為個案清單本來就是用姓名串接督導（roster.lead_supervisor
+  // 是姓名字串），歷史表格也要能涵蓋已離職、roster 裡已經找不到對應 staff_id 的督導姓名。
   const newCaseCountByName = {};
-  for (const r of confirmedInquiries) {
-    if (!r.lead_staff_id || !r.contract_date || r.contract_date.slice(0, 7) !== todayMonth) continue;
+  const newCaseDetailsByName = {};
+  const signedByNameMonth = new Map();
+  for (const r of signedRecords) {
     const name = L.staffById[r.lead_staff_id]?.name;
-    if (name) newCaseCountByName[name] = (newCaseCountByName[name] || 0) + 1;
+    if (!name) continue;
+    const mk = r.contract_date.slice(0, 7);
+    const key = `${name}|${mk}`;
+    if (!signedByNameMonth.has(key)) signedByNameMonth.set(key, []);
+    signedByNameMonth.get(key).push(r);
+    if (mk === todayMonth) {
+      newCaseCountByName[name] = (newCaseCountByName[name] || 0) + 1;
+      (newCaseDetailsByName[name] = newCaseDetailsByName[name] || []).push(r);
+    }
   }
-  return { roster, casesByNid, unitLabel, latestVisitImportAt, newCaseCountByName, visitBatches, todayMonth };
+  const signedStaffNames = [...new Set(signedRecords.map((r) => L.staffById[r.lead_staff_id]?.name).filter(Boolean))].sort();
+  return { roster, casesByNid, unitLabel, latestVisitImportAt, newCaseCountByName, newCaseDetailsByName, signedByNameMonth, signedStaffNames, visitBatches, todayMonth };
 }
 
 async function loadCaseAudit(base) {
@@ -3274,7 +3289,7 @@ async function viewCases() {
 // 預設排序改成「案號遞減」（最新的案子排最前面）：之前沒指定排序時用的是
 // 資料庫回傳的原始順序，剛好接近「依 id 遞增」，結果每次打開都固定從最舊
 // 的案子開始列，看起來像卡住不動——督導實際上比較常需要看最新的案子。
-const caseRosterState = { owner: '全部', unit: '全部', status: '全部', onlyIssues: false, q: '', sortBy: 'case_no', sortDir: 'desc', statsCollapsed: false };
+const caseRosterState = { owner: '全部', unit: '全部', status: '全部', onlyIssues: false, q: '', sortBy: 'case_no', sortDir: 'desc', statsCollapsed: false, signedYear: new Date().getFullYear() - 1911, signedCollapsed: true };
 
 // 個案清單欄位顯示設定：案號／姓名一定顯示，其他欄位可以勾選隱藏。設定記在這台電腦
 // 的瀏覽器、依登入帳號分開（跟新北 A 個管系統那套邏輯一樣），不影響其他同仁、也不會
@@ -3329,7 +3344,10 @@ function openRosterColumnPicker(visibleSet, onSave) {
   });
 }
 function drawCaseRosterTable(box, data) {
-  const { roster, casesByNid, audit, unitLabel, latestVisitImportAt, newCaseCountByName, auditLoading } = data;
+  const { roster, casesByNid, audit, unitLabel, latestVisitImportAt, newCaseCountByName, newCaseDetailsByName, signedByNameMonth, signedStaffNames, auditLoading } = data;
+  // 簽約數字 hover 顯示是哪幾案：姓名＋（仁寶案號）用換行串起來，瀏覽器原生 title
+  // 屬性就能顯示多行，不用另外做自訂的 tooltip 元件。
+  const signedTitle = (items) => (items && items.length ? items.map((r) => `${r.client_name || '（未填姓名）'}${r.case_no ? `（${r.case_no}）` : ''}`).join('\n') : '');
   const activeStaffNames = new Set(L.staff.filter((s) => s.active).map((s) => s.name));
   // 督導下拉只留目前在職的人；已離職的督導要找，用搜尋框手動打名字（搜尋框有涵蓋督導員欄位，見下方 q 篩選）。
   const owners = [...new Set(roster.map((c) => c.lead_supervisor).filter(Boolean))].filter((o) => activeStaffNames.has(o)).sort();
@@ -3362,6 +3380,11 @@ function drawCaseRosterTable(box, data) {
   // 各督導總覽依缺漏數量（家訪逾期+本月電訪缺漏）由多到少排序，缺漏越多的排越上面。
   const bySupervisor = owners.map((o) => ({ owner: o, newThisMonth: newCaseCountByName[o] || 0, ...computeStats(roster.filter((c) => c.lead_supervisor === o)) }))
     .sort((a, b) => (b.homeOverdue + b.phoneMissing) - (a.homeOverdue + a.phoneMissing));
+  // 簽約數歷史表格的年度選單：從有資料的最早一年列到今年，至少含今年（就算還沒有任何簽約紀錄）。
+  const thisRocYear = new Date().getFullYear() - 1911;
+  const signedDataYears = [...signedByNameMonth.keys()].map((k) => Number(k.slice(-7, -3)) - 1911);
+  const earliestSignedYear = signedDataYears.length ? Math.min(...signedDataYears) : thisRocYear;
+  const signedYears = []; for (let y = thisRocYear; y >= earliestSignedYear; y--) signedYears.push(y);
   const draw = () => {
     const visibleCols = loadRosterColumns();
     const colVisible = (key) => visibleCols.has(key);
@@ -3406,7 +3429,20 @@ function drawCaseRosterTable(box, data) {
         <button type="button" class="btn small" id="statsToggle" title="${caseRosterState.statsCollapsed ? '展開' : '縮小'}" style="min-height:auto;padding:2px 10px;font-size:16px;line-height:1">${caseRosterState.statsCollapsed ? '+' : '−'}</button>
       </div>
       ${caseRosterState.statsCollapsed ? '' : `<div class="tbox"><table class="t"><thead><tr><th>督導</th><th class="num">當月簽約數</th><th class="num">列管個案數</th><th class="num">家訪逾期</th><th class="num">本月電訪缺漏</th><th class="num">案本未繳交</th></tr></thead>
-        <tbody>${bySupervisor.map((s) => `<tr${s.owner === me.name ? ' style="background:var(--accent-l)"' : ''}><td>${esc(s.owner)}</td><td class="num">${s.newThisMonth}</td><td class="num">${s.total}</td><td class="num">${auditLoading ? '…' : s.homeOverdue}</td><td class="num">${auditLoading ? '…' : s.phoneMissing}</td><td class="num">${s.fileMissing}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">無資料</td></tr>'}</tbody></table></div>`}
+        <tbody>${bySupervisor.map((s) => `<tr${s.owner === me.name ? ' style="background:var(--accent-l)"' : ''}><td>${esc(s.owner)}</td><td class="num" title="${esc(signedTitle(newCaseDetailsByName[s.owner]))}" style="cursor:default">${s.newThisMonth}</td><td class="num">${s.total}</td><td class="num">${auditLoading ? '…' : s.homeOverdue}</td><td class="num">${auditLoading ? '…' : s.phoneMissing}</td><td class="num">${s.fileMissing}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">無資料</td></tr>'}</tbody></table></div>`}
+    </div>
+    <div class="card" style="margin-bottom:16px">
+      <div style="display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;margin-bottom:${caseRosterState.signedCollapsed ? '0' : '8px'}">
+        <div class="small muted">簽約數歷史（依簽約日，滑鼠停在數字上可看是哪幾案）</div>
+        <label class="inline-check" style="margin-left:auto">年度 <select id="signedYear">${signedYears.map((y) => opt(y, `${y} 年`, caseRosterState.signedYear)).join('')}</select></label>
+        <button type="button" class="btn small" id="signedToggle" title="${caseRosterState.signedCollapsed ? '展開' : '縮小'}" style="min-height:auto;padding:2px 10px;font-size:16px;line-height:1">${caseRosterState.signedCollapsed ? '+' : '−'}</button>
+      </div>
+      ${caseRosterState.signedCollapsed ? '' : `<div class="tbox"><table class="t"><thead><tr><th>督導</th>${Array.from({ length: 12 }, (_, i) => `<th class="num">${i + 1}月</th>`).join('')}<th class="num">全年合計</th></tr></thead>
+        <tbody>${signedStaffNames.map((name) => {
+          const counts = Array.from({ length: 12 }, (_, i) => signedByNameMonth.get(`${name}|${caseRosterState.signedYear + 1911}-${String(i + 1).padStart(2, '0')}`) || []);
+          const total = counts.reduce((sum, items) => sum + items.length, 0);
+          return `<tr${name === me.name ? ' style="background:var(--accent-l)"' : ''}><td>${esc(name)}</td>${counts.map((items) => `<td class="num" title="${esc(signedTitle(items))}" style="cursor:default">${items.length || ''}</td>`).join('')}<td class="num"><strong>${total}</strong></td></tr>`;
+        }).join('') || `<tr><td colspan="14" class="empty">尚無簽約紀錄</td></tr>`}</tbody></table></div>`}
     </div>`}
     ${!roster.length ? '' : (auditLoading ? '<p class="small" style="color:var(--accent-d)">⏳ 缺漏稽核結果背景計算中…「最近一次家訪／電訪」等欄位會在算完後自動補上，不影響先搜尋、瀏覽個案清單。</p>'
       : !audit.logMinMonth ? '<p class="small muted">還沒有匯入過訪視紀錄總表，「最近一次家訪／電訪」欄位暫時顯示尚無資料。到「家電訪稽核」頁面的「匯入與批次」頁籤可以匯入。</p>'
@@ -3482,6 +3518,8 @@ function drawCaseRosterTable(box, data) {
     $('#th-caseno')?.addEventListener('click', () => toggleSort('case_no'));
     $('#th-startdate')?.addEventListener('click', () => toggleSort('service_start_date'));
     $('#statsToggle')?.addEventListener('click', () => { caseRosterState.statsCollapsed = !caseRosterState.statsCollapsed; draw(); });
+    $('#signedToggle')?.addEventListener('click', () => { caseRosterState.signedCollapsed = !caseRosterState.signedCollapsed; draw(); });
+    $('#signedYear')?.addEventListener('change', (e) => { caseRosterState.signedYear = Number(e.target.value); draw(); });
     $('#rfOwner').onchange = (e) => { caseRosterState.owner = e.target.value; draw(); };
     $('#rfUnit').onchange = (e) => { caseRosterState.unit = e.target.value; draw(); };
     $('#rfStatus').onchange = (e) => { caseRosterState.status = e.target.value; draw(); };
