@@ -1605,9 +1605,14 @@ async function drawMonthlyCaseStats(box) {
   } catch (e) { box.innerHTML = `<div class="card"><p class="err-text">${esc(e.message)}</p></div>`; return; }
   const report = reports[0] || null;
   const byStaff = {}; statRows.forEach((r) => { byStaff[r.staff_id] = r; });
-  // 這個月要列出的督導：目前在職的督導，加上這個月已經有資料的人（含離職、或
-  // 非督導角色但實際有帶案的管理者，例如歷史資料裡的邱羿綺/陳冠文）。
-  const knownIds = new Set(L.staff.filter((s) => s.active && s.role === 'supervisor').map((s) => s.id));
+  // 這個月要列出的督導：到職日／離職日跟這個月有重疊的督導，加上這個月已經有
+  // 資料的人（含離職、或非督導角色但實際有帶案的管理者，例如歷史資料裡的
+  // 邱羿綺/陳冠文）。不能只看「目前是否在職」——否則還沒到職的督導會出現在
+  // 他到職以前的月份，已離職的督導翻到他離職以前的月份卻又看不到自己。
+  const monthStart = `${y + 1911}-${String(m).padStart(2, '0')}-01`;
+  const monthEnd = `${y + 1911}-${String(m).padStart(2, '0')}-${String(new Date(y + 1911, m, 0).getDate()).padStart(2, '0')}`;
+  const inServiceAtMonth = (s) => (!s.hire_date || s.hire_date <= monthEnd) && (!s.resign_date || s.resign_date >= monthStart);
+  const knownIds = new Set(L.staff.filter((s) => s.role === 'supervisor' && inServiceAtMonth(s)).map((s) => s.id));
   statRows.forEach((r) => knownIds.add(r.staff_id));
   const sortIds = (ids) => ids.sort((a, b) => {
     const sa = L.staffById[a], sb = L.staffById[b];
@@ -1687,7 +1692,7 @@ async function drawMonthlyCaseStats(box) {
 
   const drawAddPicker = () => {
     const wrap = $('#mcAddWrap'); if (!wrap) return;
-    const pool = L.staff.filter((s) => s.active && s.role !== 'clerk' && !knownIds.has(s.id));
+    const pool = L.staff.filter((s) => inServiceAtMonth(s) && s.role !== 'clerk' && !knownIds.has(s.id));
     wrap.innerHTML = pool.length ? `<select id="mcAddPick">${opt('', '+ 新增督導…', '')}${pool.map((s) => opt(s.id, `${s.name}${s.region ? `（${s.region}）` : ''}`, '')).join('')}</select><button type="button" class="btn primary small" id="mcSave">儲存</button>` : '<button type="button" class="btn primary small" id="mcSave">儲存</button>';
     $('#mcAddPick')?.addEventListener('change', (e) => {
       const id = Number(e.target.value); if (!id) return;
