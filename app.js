@@ -1626,11 +1626,12 @@ function computeRetentionBreakdown(y) {
     const excluded = withReason.filter((x) => x.reason);
     const excludedRelevant = excluded.filter(({ s }) => s.hire_date && s.hire_date <= yearEnd && (!s.resign_date || s.resign_date >= yearStart));
     const beginList = eligible.filter((s) => s.hire_date && s.hire_date <= yearStart && (!s.resign_date || s.resign_date >= yearStart));
-    const newHireList = eligible.filter((s) => s.hire_date && s.hire_date >= yearStart && s.hire_date <= yearEnd);
+    // 新進／離職名單依日期排序（年初到年底），方便跟評鑑報告的敘述順序對照。
+    const newHireList = eligible.filter((s) => s.hire_date && s.hire_date >= yearStart && s.hire_date <= yearEnd).sort((a, b) => a.hire_date.localeCompare(b.hire_date));
     const endList = eligible.filter((s) => s.hire_date && s.hire_date <= yearEnd && (!s.resign_date || s.resign_date > yearEnd));
     // 當年度離職名單：年初在職或當年度新進（屬於年度總人數 A），但離職日落在
     // 這一年之內，所以沒有留在期末在職名單裡的人。
-    const leftList = eligible.filter((s) => s.resign_date && s.resign_date >= yearStart && s.resign_date <= yearEnd && s.hire_date && s.hire_date <= yearEnd);
+    const leftList = eligible.filter((s) => s.resign_date && s.resign_date >= yearStart && s.resign_date <= yearEnd && s.hire_date && s.hire_date <= yearEnd).sort((a, b) => a.resign_date.localeCompare(b.resign_date));
     const A = beginList.length + newHireList.length, C = endList.length, B = A - C;
     return { key, label, beginList, newHireList, endList, leftList, excludedRelevant, A, B, C, rate: A ? (C / A) * 100 : null };
   });
