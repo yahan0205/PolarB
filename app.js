@@ -1585,6 +1585,16 @@ async function drawStatsOverview(box) {
   $('#syear').onchange = (e) => { statState.year = Number(e.target.value); viewStats(); };
 }
 
+/* ---- 離職細項原因：純粹累積統計用（跟留任率剔除判斷的 resign_reason 是
+   分開的欄位），對應評鑑報告「離職原因分析」的三大分類＋各自細項。 ---- */
+const RESIGN_DETAIL_GROUPS = [
+  ['個人生涯規劃', ['服兵役', '搬遷返鄉', '升學進修', '家庭照顧需求', '健康因素', '其他生涯規劃']],
+  ['職涯轉換與薪資期待', ['薪資期待落差', '轉職其他專業領域']],
+  ['勞動契約終止', ['不適任資遣', '其他勞動契約終止']],
+  ['其他', ['其他']],
+];
+const RESIGN_DETAIL_TO_GROUP = Object.fromEntries(RESIGN_DETAIL_GROUPS.flatMap(([g, items]) => items.map((it) => [it, g])));
+
 /* ---- 留任率統計：計算公式與剔除標準定義見使用者需求文件。年度區間固定用
    民國年 1/1–12/31，跟系統其他統計頁一致（內部換算西元年）。 ---- */
 let retentionState = null;
@@ -1659,6 +1669,27 @@ function retentionExclusionNote(breakdown) {
   });
   return `註：本表已剔除${parts.join('、')}。`;
 }
+// 離職原因分析：把三個分類的「當年度離職」名單合併，依離職細項原因分組，
+// 細項再捲到評鑑報告的三大分類（個人生涯規劃／職涯轉換與薪資期待／勞動契約
+// 終止），算出各自人數跟佔「當年度離職總人數」的比例。沒填細項原因的人單獨
+// 歸在「未填寫」，不硬塞進某個分類，避免比例失真。
+function retentionDetailAnalysis(bd) {
+  const leftAll = bd.categories.flatMap((c) => c.leftList);
+  const total = leftAll.length;
+  const byDetail = new Map();
+  for (const s of leftAll) {
+    const detail = s.resign_detail || '未填寫';
+    if (!byDetail.has(detail)) byDetail.set(detail, []);
+    byDetail.get(detail).push(s);
+  }
+  const groupOrder = [...RESIGN_DETAIL_GROUPS.map(([g]) => g), '未填寫'];
+  const groups = groupOrder.map((group) => {
+    const details = [...byDetail.entries()].filter(([detail]) => (RESIGN_DETAIL_TO_GROUP[detail] || '未填寫') === group);
+    const n = details.reduce((a, [, list]) => a + list.length, 0);
+    return { group, n, details: details.map(([detail, list]) => ({ detail, n: list.length, list })) };
+  }).filter((g) => g.n > 0);
+  return { total, groups };
+}
 async function drawRetentionStats(box) {
   if (!retentionState) retentionState = { year: currentRocYM().y };
   const y = retentionState.year;
@@ -1714,6 +1745,19 @@ async function drawRetentionStats(box) {
         ? rows.map(({ s, reason, label }) => `<tr><td>${esc(s.name)}</td><td>${esc(label)}</td><td>${esc(reason)}</td><td>${s.hire_date || '—'}</td><td>${s.resign_date || '—'}</td></tr>`).join('')
         : '<tr><td colspan="5" class="empty">這一年沒有人被剔除</td></tr>';
     })()}</tbody></table></div>
+  </div>
+  <div class="card" style="margin-top:16px">
+    <h2 style="margin:0 0 10px">離職原因分析（${y} 年度離職共 ${retentionDetailAnalysis(bd).total} 人）</h2>
+    ${(() => {
+      const da = retentionDetailAnalysis(bd);
+      if (!da.total) return '<p class="empty">這一年沒有人離職。</p>';
+      return `<div class="stack" style="gap:8px">${da.groups.map((g) => `
+        <div>
+          <p class="small" style="margin:0 0 2px"><strong>${esc(g.group)}（佔 ${((g.n / da.total) * 100).toFixed(0)}%，${g.n}人）</strong>：${g.details.map((d) => `${esc(d.detail)}（${d.n}人）`).join('、')}</p>
+          <p class="small faint" style="margin:0 0 6px">${g.details.flatMap((d) => d.list.map((s) => esc(s.name))).join('、')}</p>
+        </div>`).join('')}</div>
+      <p class="small faint" style="margin:10px 0 0">「未填寫」是離職時還沒有在管理頁補上「離職細項原因」的人；補填後這裡會自動重新分類，方便之後累積多年的離職原因統計。</p>`;
+    })()}
   </div>`;
 
   const gotoYear = (ny) => { retentionState = { year: ny }; drawRetentionStats(box); };
@@ -4335,6 +4379,10 @@ async function viewAdmin(tab) {
   const roleSel = (cur) => `<select name="role" style="width:100%">${[['supervisor', '督導'], ['director', '主任'], ['admin', '管理者'], ['clerk', '行政']].map(([v, l]) => opt(v, l, cur)).join('')}</select>`;
   const employmentSel = (cur) => `<select name="employment_type" style="width:100%">${[['full', '全職'], ['part', '兼職']].map(([v, l]) => opt(v, l, cur || 'full')).join('')}</select>`;
   const resignReasonSel = (cur) => `<select name="resign_reason" style="width:100%">${opt('', '—', cur || '')}${['一般離職', '屆齡退休', '內部轉任個管人員', '其他'].map((l) => opt(l, l, cur || '')).join('')}</select>`;
+  // 離職細項原因：跟 resign_reason（留任率剔除用的大分類）分開，純粹給「離職原因
+  // 分析」累積統計用，不影響留任率計算。用 <optgroup> 分組對應報告裡的三大類
+  // （個人生涯規劃／職涯轉換與薪資期待／勞動契約終止），詳見 RESIGN_DETAIL_GROUPS。
+  const resignDetailSel = (cur) => `<select name="resign_detail" style="width:100%">${opt('', '—', cur || '')}${RESIGN_DETAIL_GROUPS.map(([g, items]) => `<optgroup label="${esc(g)}">${items.map((l) => opt(l, l, cur || '')).join('')}</optgroup>`).join('')}</select>`;
   // 主責居督下拉：列出在職、非行政角色的人員，跟家電訪稽核「主責督導」篩選
   // 用同一個條件（有設定區域的人，涵蓋兼任區域督導工作的管理者）。
   const leadSupSel = (cur) => `<select name="lead_supervisor_staff_id" style="width:100%">${opt('', '—', cur || '')}${L.staff.filter((s) => s.active && s.role !== 'clerk' && s.region).map((s) => opt(s.id, s.name, cur || '')).join('')}</select>`;
@@ -4351,12 +4399,12 @@ async function viewAdmin(tab) {
   const codeTh = (w) => `<th id="th-admincode" style="width:${w};cursor:pointer;user-select:none" title="點擊排序">員編 <span class="small muted">${adminCodeSortDir[tab] === 'asc' ? '▲' : '▼'}</span></th>`;
   const head = isOpt ? '<th>名稱</th><th style="width:110px">排序</th>'
     : tab === 'sc' ? '<th style="width:110px">代碼</th><th>名稱</th><th style="width:110px">排序</th>'
-      : tab === 'cg' ? `${codeTh('100px')}<th style="width:94px">姓名</th><th style="width:140px">身分證字號</th><th style="width:110px">區域</th><th style="width:90px">全職/兼職</th><th style="width:124px">到職日</th><th style="width:124px">離職日</th><th style="width:130px">離職原因</th><th style="width:130px">主責居督</th><th style="width:124px">小卡效期起</th><th style="width:124px">小卡效期迄</th>${certTh}`
-        : `${codeTh('100px')}<th style="width:94px">姓名</th><th style="width:110px">區域</th><th style="width:110px">角色</th><th style="width:90px" title="留任率統計是否計入這個人">計入留任率</th><th style="width:90px" title="評鑑 A12 留任率報表的「業務負責人」分類，跟 role 權限無關">業務負責人</th><th style="width:90px">全職/兼職</th><th style="width:124px">到職日</th><th style="width:124px">離職日</th><th style="width:130px">離職原因</th><th style="width:124px">小卡效期起</th><th style="width:124px">小卡效期迄</th>${certTh}<th>登入帳號</th>`;
+      : tab === 'cg' ? `${codeTh('100px')}<th style="width:94px">姓名</th><th style="width:140px">身分證字號</th><th style="width:110px">區域</th><th style="width:90px">全職/兼職</th><th style="width:124px">到職日</th><th style="width:124px">離職日</th><th style="width:130px">離職原因</th><th style="width:150px" title="純粹累積統計用，不影響留任率計算">離職細項原因</th><th style="width:130px">主責居督</th><th style="width:124px">小卡效期起</th><th style="width:124px">小卡效期迄</th>${certTh}`
+        : `${codeTh('100px')}<th style="width:94px">姓名</th><th style="width:110px">區域</th><th style="width:110px">角色</th><th style="width:90px" title="留任率統計是否計入這個人">計入留任率</th><th style="width:90px" title="評鑑 A12 留任率報表的「業務負責人」分類，跟 role 權限無關">業務負責人</th><th style="width:90px">全職/兼職</th><th style="width:124px">到職日</th><th style="width:124px">離職日</th><th style="width:130px">離職原因</th><th style="width:150px" title="純粹累積統計用，不影響留任率計算">離職細項原因</th><th style="width:124px">小卡效期起</th><th style="width:124px">小卡效期迄</th>${certTh}<th>登入帳號</th>`;
   const cells = (r) => isOpt ? `<td><input type="text" name="name" value="${esc(r.name)}" aria-label="名稱"></td><td><input type="number" name="sort" value="${r.sort}" aria-label="排序"></td>`
     : tab === 'sc' ? `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="代碼"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="名稱"></td><td><input type="number" name="sort" value="${r.sort}" aria-label="排序"></td>`
-      : tab === 'cg' ? `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編" style="width:90px"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名" style="width:84px"></td><td><input type="text" name="national_id" value="${esc(r.national_id || '')}" aria-label="身分證字號"></td><td>${regionSel('region', r.region)}</td><td>${employmentSel(r.employment_type)}</td><td><input type="date" name="hire_date" value="${esc(r.hire_date || '')}" aria-label="到職日"></td><td><input type="date" name="resign_date" value="${esc(r.resign_date || '')}" aria-label="離職日"></td><td>${resignReasonSel(r.resign_reason)}</td><td>${leadSupSel(r.lead_supervisor_staff_id)}</td><td><input type="date" name="card_valid_from" value="${esc(r.card_valid_from || '')}" aria-label="小卡效期起"></td><td><input type="date" name="card_valid_to" value="${esc(r.card_valid_to || '')}" aria-label="小卡效期迄"></td>${certCells(r, 'cg')}`
-        : `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編" style="width:90px"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名" style="width:84px"></td><td>${regionSel('region', r.region)}</td><td>${roleSel(r.role)}</td><td style="text-align:center"><input type="checkbox" name="count_in_retention" ${r.count_in_retention ? 'checked' : ''} title="留任率統計是否計入這個人" aria-label="計入留任率" style="width:18px;height:18px;accent-color:var(--accent)"></td><td style="text-align:center"><input type="checkbox" name="is_business_owner" ${r.is_business_owner ? 'checked' : ''} title="評鑑 A12 留任率報表的「業務負責人」分類，跟 role 權限無關" aria-label="業務負責人" style="width:18px;height:18px;accent-color:var(--accent)"></td><td>${employmentSel(r.employment_type)}</td><td><input type="date" name="hire_date" value="${esc(r.hire_date || '')}" aria-label="到職日"></td><td><input type="date" name="resign_date" value="${esc(r.resign_date || '')}" aria-label="離職日"></td><td>${resignReasonSel(r.resign_reason)}</td><td><input type="date" name="card_valid_from" value="${esc(r.card_valid_from || '')}" aria-label="小卡效期起"></td><td><input type="date" name="card_valid_to" value="${esc(r.card_valid_to || '')}" aria-label="小卡效期迄"></td>${certCells(r, 'staff')}<td class="small">${
+      : tab === 'cg' ? `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編" style="width:90px"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名" style="width:84px"></td><td><input type="text" name="national_id" value="${esc(r.national_id || '')}" aria-label="身分證字號"></td><td>${regionSel('region', r.region)}</td><td>${employmentSel(r.employment_type)}</td><td><input type="date" name="hire_date" value="${esc(r.hire_date || '')}" aria-label="到職日"></td><td><input type="date" name="resign_date" value="${esc(r.resign_date || '')}" aria-label="離職日"></td><td>${resignReasonSel(r.resign_reason)}</td><td>${resignDetailSel(r.resign_detail)}</td><td>${leadSupSel(r.lead_supervisor_staff_id)}</td><td><input type="date" name="card_valid_from" value="${esc(r.card_valid_from || '')}" aria-label="小卡效期起"></td><td><input type="date" name="card_valid_to" value="${esc(r.card_valid_to || '')}" aria-label="小卡效期迄"></td>${certCells(r, 'cg')}`
+        : `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編" style="width:90px"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名" style="width:84px"></td><td>${regionSel('region', r.region)}</td><td>${roleSel(r.role)}</td><td style="text-align:center"><input type="checkbox" name="count_in_retention" ${r.count_in_retention ? 'checked' : ''} title="留任率統計是否計入這個人" aria-label="計入留任率" style="width:18px;height:18px;accent-color:var(--accent)"></td><td style="text-align:center"><input type="checkbox" name="is_business_owner" ${r.is_business_owner ? 'checked' : ''} title="評鑑 A12 留任率報表的「業務負責人」分類，跟 role 權限無關" aria-label="業務負責人" style="width:18px;height:18px;accent-color:var(--accent)"></td><td>${employmentSel(r.employment_type)}</td><td><input type="date" name="hire_date" value="${esc(r.hire_date || '')}" aria-label="到職日"></td><td><input type="date" name="resign_date" value="${esc(r.resign_date || '')}" aria-label="離職日"></td><td>${resignReasonSel(r.resign_reason)}</td><td>${resignDetailSel(r.resign_detail)}</td><td><input type="date" name="card_valid_from" value="${esc(r.card_valid_from || '')}" aria-label="小卡效期起"></td><td><input type="date" name="card_valid_to" value="${esc(r.card_valid_to || '')}" aria-label="小卡效期迄"></td>${certCells(r, 'staff')}<td class="small">${
             r.user_id
               ? `已連結${isDirector() ? ` <button type="button" class="link" data-acct="reset" data-id="${r.id}">重設密碼</button>` : ''}${isAdmin() ? ` <button type="button" class="link" style="color:var(--bad)" data-acct="delete" data-id="${r.id}">刪除帳號</button>` : ''}`
               : `<span class="faint">未連結</span>${isDirector() && r.id ? ` <button type="button" class="link" data-acct="create" data-id="${r.id}">建立帳號</button>` : ''}`
@@ -4469,6 +4517,7 @@ async function viewAdmin(tab) {
       b.employment_type = $('[name=employment_type]', tr).value || 'full';
       b.hire_date = $('[name=hire_date]', tr).value || null; b.resign_date = $('[name=resign_date]', tr).value || null;
       b.resign_reason = $('[name=resign_reason]', tr).value || null;
+      b.resign_detail = $('[name=resign_detail]', tr).value || null;
       b.lead_supervisor_staff_id = Number($('[name=lead_supervisor_staff_id]', tr).value) || null;
       b.card_valid_from = $('[name=card_valid_from]', tr).value || null; b.card_valid_to = $('[name=card_valid_to]', tr).value || null;
       // 填了離職日就自動連動停用，不用另外再去勾「啟用」——避免忘記同步兩個欄位，
@@ -4483,6 +4532,7 @@ async function viewAdmin(tab) {
       b.employment_type = $('[name=employment_type]', tr).value || 'full';
       b.hire_date = $('[name=hire_date]', tr).value || null; b.resign_date = $('[name=resign_date]', tr).value || null;
       b.resign_reason = $('[name=resign_reason]', tr).value || null;
+      b.resign_detail = $('[name=resign_detail]', tr).value || null;
       b.card_valid_from = $('[name=card_valid_from]', tr).value || null; b.card_valid_to = $('[name=card_valid_to]', tr).value || null;
       if (b.resign_date) b.active = false;
     }
