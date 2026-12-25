@@ -1628,8 +1628,11 @@ function computeRetentionBreakdown(y) {
     const beginList = eligible.filter((s) => s.hire_date && s.hire_date <= yearStart && (!s.resign_date || s.resign_date >= yearStart));
     const newHireList = eligible.filter((s) => s.hire_date && s.hire_date >= yearStart && s.hire_date <= yearEnd);
     const endList = eligible.filter((s) => s.hire_date && s.hire_date <= yearEnd && (!s.resign_date || s.resign_date > yearEnd));
+    // 當年度離職名單：年初在職或當年度新進（屬於年度總人數 A），但離職日落在
+    // 這一年之內，所以沒有留在期末在職名單裡的人。
+    const leftList = eligible.filter((s) => s.resign_date && s.resign_date >= yearStart && s.resign_date <= yearEnd && s.hire_date && s.hire_date <= yearEnd);
     const A = beginList.length + newHireList.length, C = endList.length, B = A - C;
-    return { key, label, beginList, newHireList, endList, excludedRelevant, A, B, C, rate: A ? (C / A) * 100 : null };
+    return { key, label, beginList, newHireList, endList, leftList, excludedRelevant, A, B, C, rate: A ? (C / A) * 100 : null };
   });
   const total = categories.reduce((a, c) => ({ A: a.A + c.A, B: a.B + c.B, C: a.C + c.C }), { A: 0, B: 0, C: 0 });
   total.rate = total.A ? (total.C / total.A) * 100 : null;
@@ -1686,16 +1689,20 @@ async function drawRetentionStats(box) {
       <tr style="font-weight:700"><td>全機構總計</td><td class="num">${bd.total.A}</td><td class="num">${bd.total.B}</td><td class="num">${bd.total.C}</td><td class="num">${pct(bd.total.rate)}</td></tr></tbody></table></div>
   </div>
   <div class="card" style="margin-bottom:16px">
-    <h2 style="margin:0 0 10px">名單明細（業務負責人／居家服務督導員）</h2>
+    <h2 style="margin:0 0 10px">名單明細</h2>
     <div class="stack" style="gap:10px">
-      ${bd.categories.filter((c) => c.key !== 'caregiver').map((c) => `
-        <div>
-          <p class="small" style="margin:0 0 2px"><strong>${esc(c.label)}－年初在職（${c.beginList.length}）：</strong>${nameList(c.beginList)}</p>
-          <p class="small" style="margin:0 0 2px"><strong>${esc(c.label)}－當年度新進（${c.newHireList.length}）：</strong>${c.newHireList.length ? c.newHireList.map((s) => `${esc(s.name)}（${s.hire_date}）`).join('、') : '（無）'}</p>
-          <p class="small" style="margin:0"><strong>${esc(c.label)}－期末在職（${c.endList.length}）：</strong>${nameList(c.endList)}</p>
-        </div>`).join('<hr style="border:none;border-top:1px solid var(--line);margin:10px 0">')}
+      ${bd.categories.map((c) => {
+        const newLine = `<p class="small" style="margin:0 0 2px"><strong>${esc(c.label)}－當年度新進（${c.newHireList.length}）：</strong>${c.newHireList.length ? c.newHireList.map((s) => `${esc(s.name)}（${s.hire_date}）`).join('、') : '（無）'}</p>`;
+        const leftLine = `<p class="small" style="margin:0"><strong>${esc(c.label)}－當年度離職（${c.leftList.length}）：</strong>${c.leftList.length ? c.leftList.map((s) => `${esc(s.name)}（${s.resign_date}）`).join('、') : '（無）'}</p>`;
+        // 居家照顧服務員人數較多，年初在職／期末在職這兩份完整名單不列出，
+        // 只看新進跟離職這種異動名單——跟督導/業務負責人（人數少）的呈現方式不同。
+        if (c.key === 'caregiver') return `<div>${newLine}${leftLine}</div>`;
+        const beginLine = `<p class="small" style="margin:0 0 2px"><strong>${esc(c.label)}－年初在職（${c.beginList.length}）：</strong>${nameList(c.beginList)}</p>`;
+        const endLine = `<p class="small" style="margin:0 0 2px"><strong>${esc(c.label)}－期末在職（${c.endList.length}）：</strong>${nameList(c.endList)}</p>`;
+        return `<div>${beginLine}${newLine}${endLine}${leftLine}</div>`;
+      }).join('<hr style="border:none;border-top:1px solid var(--line);margin:10px 0">')}
     </div>
-    <p class="small faint" style="margin:10px 0 0">居家照顧服務員人數較多，名單明細不在此列出，只列入上方統計表與下方剔除名單。</p>
+    <p class="small faint" style="margin:10px 0 0">居家照顧服務員人數較多，只列出當年度新進／離職名單，年初在職與期末在職完整名單不在此列出（已算進上方統計表）。</p>
   </div>
   <div class="card">
     <h2 style="margin:0 0 10px">剔除名單（不計入這一年的統計母體）</h2>
