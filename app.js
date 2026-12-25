@@ -1706,7 +1706,9 @@ async function drawMonthlyCaseStats(box) {
       </table></div>
       <h3 style="margin:16px 0 8px">區域統計</h3>
       <div class="tbox"><table class="t"><thead><tr><th>區域</th>${Array.from({ length: 12 }, (_, i) => `<th class="num">${i + 1}月</th>`).join('')}<th class="num">全年合計</th></tr></thead>
-      <tbody>${signedRegionRows.map((rr) => `<tr><td>${esc(rr.region)}</td>${rr.monthsSum.map((v) => `<td class="num">${v}</td>`).join('')}<td class="num"><strong>${rr.total}</strong></td></tr>`).join('')}</tbody></table></div>`}
+      <tbody>${signedRegionRows.map((rr) => `<tr><td>${esc(rr.region)}</td>${rr.monthsSum.map((v) => `<td class="num">${v}</td>`).join('')}<td class="num"><strong>${rr.total}</strong></td></tr>`).join('')}</tbody>
+      <tfoot><tr><td><strong>每月小計</strong></td>${Array.from({ length: 12 }, (_, i) => signedRegionRows.reduce((sum, rr) => sum + rr.monthsSum[i], 0)).map((v) => `<td class="num"><strong>${v}</strong></td>`).join('')}<td class="num"><strong>${signedRegionRows.reduce((sum, rr) => sum + rr.total, 0)}</strong></td></tr></tfoot>
+      </table></div>`}
   </div>`;
 
   const recalcTotals = () => {
