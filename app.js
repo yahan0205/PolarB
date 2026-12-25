@@ -1628,6 +1628,34 @@ async function drawMonthlyCaseStats(box) {
   // 自動算出來的，年度固定跟著目前選取的年（y），不用另外加一個年度選單。滑鼠停在
   // 數字上用瀏覽器原生 title 顯示是哪幾個案主（姓名＋仁寶案號）。
   const signedTitle = (items) => (items && items.length ? items.map((r) => `${r.client_name || '（未填姓名）'}${r.case_no ? `（${r.case_no}）` : ''}`).join('\n') : '');
+  // 每個月是否「在職」：到職日／離職日跟這個月有重疊才算。找不到對應 staff 資料
+  // （理論上不該發生，signedStaffInfo 是從同一批 inquiries 反查出來的）時視為一直在職，
+  // 不要因為查不到資料就把整列擋掉。
+  const signedInServiceAtYM = (s, mm) => {
+    if (!s) return true;
+    const ms = `${y + 1911}-${String(mm).padStart(2, '0')}-01`;
+    const me_ = `${y + 1911}-${String(mm).padStart(2, '0')}-${String(new Date(y + 1911, mm, 0).getDate()).padStart(2, '0')}`;
+    return (!s.hire_date || s.hire_date <= me_) && (!s.resign_date || s.resign_date >= ms);
+  };
+  // 當年度完全沒有在職過的（還沒到職、或整年都已離職）不列出；其餘的人，不屬於他的
+  // 月份一律用「－」取代，到職月份就算當月沒簽約也要顯示 0（而不是留空）。
+  const signedRows = signedHistory.signedStaffNames.map((name) => {
+    const info = signedHistory.signedStaffInfo[name];
+    const months = Array.from({ length: 12 }, (_, i) => {
+      const mm = i + 1;
+      const items = signedHistory.signedByNameMonth.get(`${name}|${y + 1911}-${String(mm).padStart(2, '0')}`) || [];
+      return { items, inService: signedInServiceAtYM(info, mm) };
+    });
+    return { name, info, months, total: months.reduce((sum, x) => sum + x.items.length, 0), anyInService: months.some((x) => x.inService) };
+  }).filter((r) => r.anyInService);
+  const signedMonthSubtotals = Array.from({ length: 12 }, (_, i) => signedRows.reduce((sum, r) => sum + r.months[i].items.length, 0));
+  const signedGrandTotal = signedMonthSubtotals.reduce((a, b) => a + b, 0);
+  // 區域統計：依督導所屬區域（新莊／淡水）把上面每個人的簽約數加總。
+  const signedRegionRows = REGIONS.map((region) => {
+    const rowsInRegion = signedRows.filter((r) => r.info?.region === region);
+    const monthsSum = Array.from({ length: 12 }, (_, i) => rowsInRegion.reduce((sum, r) => sum + r.months[i].items.length, 0));
+    return { region, monthsSum, total: monthsSum.reduce((a, b) => a + b, 0) };
+  });
 
   const rowHtml = (id) => {
     const s = L.staffById[id]; const r = byStaff[id] || {};
@@ -1671,11 +1699,14 @@ async function drawMonthlyCaseStats(box) {
       <button type="button" class="btn small" id="signedToggle" title="${signedHistoryCollapsed ? '展開' : '縮小'}" style="min-height:auto;padding:2px 10px;font-size:16px;line-height:1;margin-left:auto">${signedHistoryCollapsed ? '+' : '−'}</button>
     </div>
     ${signedHistoryCollapsed ? '' : `<div class="tbox"><table class="t"><thead><tr><th>督導</th>${Array.from({ length: 12 }, (_, i) => `<th class="num">${i + 1}月</th>`).join('')}<th class="num">全年合計</th></tr></thead>
-      <tbody>${signedHistory.signedStaffNames.map((name) => {
-        const counts = Array.from({ length: 12 }, (_, i) => signedHistory.signedByNameMonth.get(`${name}|${y + 1911}-${String(i + 1).padStart(2, '0')}`) || []);
-        const total = counts.reduce((sum, items) => sum + items.length, 0);
-        return `<tr${name === me.name ? ' style="background:var(--accent-l)"' : ''}><td>${esc(name)}</td>${counts.map((items) => `<td class="num" title="${esc(signedTitle(items))}" style="cursor:default">${items.length || ''}</td>`).join('')}<td class="num"><strong>${total}</strong></td></tr>`;
-      }).join('') || `<tr><td colspan="14" class="empty">這個年度沒有簽約紀錄</td></tr>`}</tbody></table></div>`}
+      <tbody>${signedRows.length ? signedRows.map((r) => `<tr${r.name === me.name ? ' style="background:var(--accent-l)"' : ''}><td>${esc(r.name)}</td>${r.months.map((x) => x.inService
+        ? `<td class="num" title="${esc(signedTitle(x.items))}" style="cursor:default">${x.items.length}</td>`
+        : `<td class="num muted" style="cursor:default">－</td>`).join('')}<td class="num"><strong>${r.total}</strong></td></tr>`).join('') : `<tr><td colspan="14" class="empty">這個年度沒有簽約紀錄</td></tr>`}</tbody>
+      <tfoot><tr><td><strong>每月小計</strong></td>${signedMonthSubtotals.map((v) => `<td class="num"><strong>${v}</strong></td>`).join('')}<td class="num"><strong>${signedGrandTotal}</strong></td></tr></tfoot>
+      </table></div>
+      <h3 style="margin:16px 0 8px">區域統計</h3>
+      <div class="tbox"><table class="t"><thead><tr><th>區域</th>${Array.from({ length: 12 }, (_, i) => `<th class="num">${i + 1}月</th>`).join('')}<th class="num">全年合計</th></tr></thead>
+      <tbody>${signedRegionRows.map((rr) => `<tr><td>${esc(rr.region)}</td>${rr.monthsSum.map((v) => `<td class="num">${v}</td>`).join('')}<td class="num"><strong>${rr.total}</strong></td></tr>`).join('')}</tbody></table></div>`}
   </div>`;
 
   const recalcTotals = () => {
@@ -3249,16 +3280,21 @@ const EMPTY_AUDIT = { results: new Map(), logMinMonth: null, logMaxMonth: null, 
 async function loadSignedHistory() {
   const rows = await db.all('inquiries', { status: 'eq.成案', select: 'lead_staff_id,contract_date,client_name,case_no' });
   const signedByNameMonth = new Map();
+  // 姓名→staff 資料（含離職），拿到職/離職日跟區域用，判斷某督導在某個月份
+  // 算不算在職、屬於哪個區域。同一個名字第一次出現的 staff 紀錄為準。
+  const signedStaffInfo = {};
   for (const r of rows) {
     if (!r.lead_staff_id || !r.contract_date) continue;
-    const name = L.staffById[r.lead_staff_id]?.name;
+    const s = L.staffById[r.lead_staff_id];
+    const name = s?.name;
     if (!name) continue;
+    if (!signedStaffInfo[name]) signedStaffInfo[name] = s;
     const key = `${name}|${r.contract_date.slice(0, 7)}`;
     if (!signedByNameMonth.has(key)) signedByNameMonth.set(key, []);
     signedByNameMonth.get(key).push(r);
   }
   const signedStaffNames = [...new Set([...signedByNameMonth.keys()].map((k) => k.slice(0, k.lastIndexOf('|'))))].sort();
-  return { signedByNameMonth, signedStaffNames };
+  return { signedByNameMonth, signedStaffNames, signedStaffInfo };
 }
 
 async function loadCaseRosterBase() {
