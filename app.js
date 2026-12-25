@@ -451,7 +451,7 @@ async function render() {
     else if ((m = h.match(/^#\/cgsup\/(\d+)$/)) && canSeePage('cgsup')) await viewCgSupervisionDetail(Number(m[1]));
     else if (h === '#/cases' && canSeePage('cases')) await viewCases();
     else if (h === '#/report' && canSeePage('report')) await viewReport();
-    else if ((m = h.match(/^#\/stats(?:\/(overview|monthly|reconciliation|edu_credit|meeting))?$/)) && canSeePage('stats')) await viewStats(m[1]);
+    else if ((m = h.match(/^#\/stats(?:\/(overview|monthly|reconciliation|edu_credit|meeting|retention))?$/)) && canSeePage('stats')) await viewStats(m[1]);
     else if ((m = h.match(/^#\/reports(?:\/(a3|a11|b72|meeting|turnover))?$/)) && canSeePage('reports')) await viewReportCenter(m[1]);
     else if (h === '#/admin/rotation' && isAdmin()) await viewRotationAdmin();
     else if ((m = h.match(/^#\/admin(?:\/(\w+))?$/)) && canSeePage('admin')) await viewAdmin(m[1] || 'units');
@@ -1509,7 +1509,7 @@ function download(name, lines) {
 
 /* ================= 統計 ================= */
 // 跟導覽列「統計」下拉選單共用同一份分頁設定，兩邊永遠一致（比照 ADMIN_GROUPS）。
-const STATS_TABS = [['overview', '派案統計'], ['monthly', '每月個案數統計'], ['reconciliation', '核銷比對'], ['edu_credit', '教育訓練積分稽核'], ['meeting', '月會出席統計']];
+const STATS_TABS = [['overview', '派案統計'], ['monthly', '每月個案數統計'], ['reconciliation', '核銷比對'], ['edu_credit', '教育訓練積分稽核'], ['meeting', '月會出席統計'], ['retention', '留任率統計']];
 // 跟 STATS_TABS 同一個用途：導覽列（drawNav）跟頁面內的子分頁（viewReportCenter）
 // 共用這份清單，兩邊才會永遠一致。報表中心不像「統計」有逐分頁的頁面權限，
 // 三份報表都跟著 'reports' 這一個 page_key 走。
@@ -1534,6 +1534,7 @@ async function viewStats(sub) {
   else if (statState.sub === 'reconciliation') await drawReconciliation(box);
   else if (statState.sub === 'edu_credit') await drawEduCredit(box);
   else if (statState.sub === 'meeting') await drawMeetingAttendance(box);
+  else if (statState.sub === 'retention') await drawRetentionStats(box);
   else await drawStatsOverview(box);
 }
 
@@ -1582,6 +1583,98 @@ async function drawStatsOverview(box) {
   </div>`;
   $$('[data-region]').forEach((b) => (b.onclick = () => { statState.region = b.dataset.region; viewStats(); }));
   $('#syear').onchange = (e) => { statState.year = Number(e.target.value); viewStats(); };
+}
+
+/* ---- 留任率統計：計算公式與剔除標準定義見使用者需求文件。年度區間固定用
+   民國年 1/1–12/31，跟系統其他統計頁一致（內部換算西元年）。 ---- */
+let retentionState = null;
+// 到職三個月內離職：用「到職日 + 3 個月」當基準日比對離職日，不是用天數概算，
+// 避免 28/30/31 天的月份長度不一造成邊界誤判。
+const quickResignExcluded = (s) => {
+  if (!s.hire_date || !s.resign_date) return false;
+  const hire = new Date(s.hire_date);
+  const cutoff = new Date(hire.getFullYear(), hire.getMonth() + 3, hire.getDate());
+  return new Date(s.resign_date) <= cutoff;
+};
+// 四種剔除標準，符合其中一種就整個人從統計母體剔除（不分年度）：兼職人員、
+// 屆齡退休、內部轉任個管人員（這兩種看 staff.resign_reason，離職時手動選填）、
+// 到職三個月內離職（日期算得出來，不用額外欄位）。
+const retentionExcludeReason = (s) => {
+  if (s.employment_type === 'part') return '兼職人員';
+  if (s.resign_reason === '屆齡退休') return '屆齡退休';
+  if (s.resign_reason === '內部轉任個管人員') return '內部轉任個管人員';
+  if (quickResignExcluded(s)) return '到職三個月內離職';
+  return null;
+};
+async function drawRetentionStats(box) {
+  if (!retentionState) retentionState = { year: currentRocYM().y };
+  const y = retentionState.year;
+  const yearStart = `${y + 1911}-01-01`, yearEnd = `${y + 1911}-12-31`;
+  // 母體只看「計入留任率」勾選為 true 的人（管理頁「居服員」分頁可以針對個人
+  // 覆寫），再套用上面四種剔除標準。
+  const pool = L.staff.filter((s) => s.count_in_retention);
+  const withReason = pool.map((s) => ({ s, reason: retentionExcludeReason(s) }));
+  const eligible = withReason.filter((x) => !x.reason).map((x) => x.s);
+  const excluded = withReason.filter((x) => x.reason);
+  const excludedRelevant = excluded.filter(({ s }) => s.hire_date && s.hire_date <= yearEnd && (!s.resign_date || s.resign_date >= yearStart));
+
+  const beginList = eligible.filter((s) => s.hire_date && s.hire_date <= yearStart && (!s.resign_date || s.resign_date >= yearStart));
+  const newHireList = eligible.filter((s) => s.hire_date && s.hire_date >= yearStart && s.hire_date <= yearEnd);
+  const endList = eligible.filter((s) => s.hire_date && s.hire_date <= yearEnd && (!s.resign_date || s.resign_date > yearEnd));
+  const totalPool = beginList.length + newHireList.length;
+  const rate = totalPool ? (endList.length / totalPool) * 100 : null;
+  const pct = (v) => (v === null ? '—' : `${v.toFixed(1)}%`);
+
+  const years = []; for (let k = currentRocYM().y + 1; k >= 113; k--) years.push(k);
+  const regionRows = REGIONS.map((region) => {
+    const b = beginList.filter((s) => s.region === region).length;
+    const n = newHireList.filter((s) => s.region === region).length;
+    const e = endList.filter((s) => s.region === region).length;
+    const total = b + n;
+    return { region, b, n, e, total, rate: total ? (e / total) * 100 : null };
+  });
+  const nameList = (arr) => (arr.length ? arr.map((s) => esc(s.name)).join('、') : '（無）');
+
+  box.innerHTML = `
+  <div class="filters" style="margin-bottom:16px">
+    <button type="button" class="btn small" id="rtPrev">‹ 上一年</button>
+    <label class="inline-check">年<select id="rtYear">${years.map((k) => opt(k, `${k} 年`, y)).join('')}</select></label>
+    <button type="button" class="btn small" id="rtNext">下一年 ›</button>
+  </div>
+  <div class="card" style="margin-bottom:16px">
+    <h2 style="margin:0 0 10px">${y} 年留任率（${y + 1911}/1/1–${y + 1911}/12/31）</h2>
+    <div style="display:flex;flex-wrap:wrap;gap:16px 40px">
+      <div><div class="small muted">年初在職</div><div style="font-size:26px;font-weight:700">${beginList.length}</div></div>
+      <div><div class="small muted">當年度新進</div><div style="font-size:26px;font-weight:700">${newHireList.length}</div></div>
+      <div><div class="small muted">年度總人數</div><div style="font-size:26px;font-weight:700">${totalPool}</div></div>
+      <div><div class="small muted">期末在職</div><div style="font-size:26px;font-weight:700">${endList.length}</div></div>
+      <div><div class="small muted">留任率</div><div style="font-size:26px;font-weight:700;color:var(--accent-d)">${pct(rate)}</div></div>
+    </div>
+    <p class="small faint" style="margin:10px 0 0">留任率 = 期末在職人數 ÷（年初在職人數＋當年度新進人員）× 100%。已剔除兼職人員、屆齡退休、內部轉任個管人員、到職三個月內離職者，詳見下方剔除名單。</p>
+  </div>
+  <div class="card" style="margin-bottom:16px">
+    <h2 style="margin:0 0 10px">區域留任率</h2>
+    <div class="tbox"><table class="t"><thead><tr><th>區域</th><th class="num">年初在職</th><th class="num">當年度新進</th><th class="num">年度總人數</th><th class="num">期末在職</th><th class="num">留任率</th></tr></thead>
+    <tbody>${regionRows.map((r) => `<tr><td>${esc(r.region)}</td><td class="num">${r.b}</td><td class="num">${r.n}</td><td class="num">${r.total}</td><td class="num">${r.e}</td><td class="num">${pct(r.rate)}</td></tr>`).join('')}</tbody></table></div>
+  </div>
+  <div class="card" style="margin-bottom:16px">
+    <h2 style="margin:0 0 10px">名單明細</h2>
+    <div class="stack" style="gap:10px">
+      <p class="small"><strong>年初在職（${beginList.length}）：</strong>${nameList(beginList)}</p>
+      <p class="small"><strong>當年度新進（${newHireList.length}）：</strong>${newHireList.length ? newHireList.map((s) => `${esc(s.name)}（${s.hire_date}）`).join('、') : '（無）'}</p>
+      <p class="small"><strong>期末在職（${endList.length}）：</strong>${nameList(endList)}</p>
+    </div>
+  </div>
+  <div class="card">
+    <h2 style="margin:0 0 10px">剔除名單（不計入這一年的統計母體）</h2>
+    <div class="tbox"><table class="t"><thead><tr><th>姓名</th><th>剔除原因</th><th>到職日</th><th>離職日</th></tr></thead>
+    <tbody>${excludedRelevant.length ? excludedRelevant.map(({ s, reason }) => `<tr><td>${esc(s.name)}</td><td>${esc(reason)}</td><td>${s.hire_date || '—'}</td><td>${s.resign_date || '—'}</td></tr>`).join('') : '<tr><td colspan="4" class="empty">這一年沒有人被剔除</td></tr>'}</tbody></table></div>
+  </div>`;
+
+  const gotoYear = (ny) => { retentionState = { year: ny }; drawRetentionStats(box); };
+  $('#rtYear').onchange = (e) => gotoYear(Number(e.target.value));
+  $('#rtPrev').onclick = () => gotoYear(y - 1);
+  $('#rtNext').onclick = () => gotoYear(y + 1);
 }
 
 /* ---- 每月個案統計：督導行政會議既有的「每月個案量統計」搬進系統。
@@ -4195,6 +4288,8 @@ async function viewAdmin(tab) {
   const isOpt = !['cg', 'staff', 'sc'].includes(tab);
   const regionSel = (name, cur) => `<select name="${name}" style="width:100%">${opt('', '—', cur)}${REGIONS.map((r) => opt(r, r, cur)).join('')}</select>`;
   const roleSel = (cur) => `<select name="role" style="width:100%">${[['supervisor', '督導'], ['director', '主任'], ['admin', '管理者'], ['clerk', '行政']].map(([v, l]) => opt(v, l, cur)).join('')}</select>`;
+  const employmentSel = (cur) => `<select name="employment_type" style="width:100%">${[['full', '全職'], ['part', '兼職']].map(([v, l]) => opt(v, l, cur || 'full')).join('')}</select>`;
+  const resignReasonSel = (cur) => `<select name="resign_reason" style="width:100%">${opt('', '—', cur || '')}${['一般離職', '屆齡退休', '內部轉任個管人員', '其他'].map((l) => opt(l, l, cur || '')).join('')}</select>`;
   // 主責居督下拉：列出在職、非行政角色的人員，跟家電訪稽核「主責督導」篩選
   // 用同一個條件（有設定區域的人，涵蓋兼任區域督導工作的管理者）。
   const leadSupSel = (cur) => `<select name="lead_supervisor_staff_id" style="width:100%">${opt('', '—', cur || '')}${L.staff.filter((s) => s.active && s.role !== 'clerk' && s.region).map((s) => opt(s.id, s.name, cur || '')).join('')}</select>`;
@@ -4212,11 +4307,11 @@ async function viewAdmin(tab) {
   const head = isOpt ? '<th>名稱</th><th style="width:110px">排序</th>'
     : tab === 'sc' ? '<th style="width:110px">代碼</th><th>名稱</th><th style="width:110px">排序</th>'
       : tab === 'cg' ? `${codeTh('100px')}<th style="width:94px">姓名</th><th style="width:140px">身分證字號</th><th style="width:110px">區域</th><th style="width:124px">到職日</th><th style="width:124px">離職日</th><th style="width:130px">主責居督</th><th style="width:124px">小卡效期起</th><th style="width:124px">小卡效期迄</th>${certTh}`
-        : `${codeTh('100px')}<th style="width:94px">姓名</th><th style="width:110px">區域</th><th style="width:110px">角色</th><th style="width:90px" title="留任率統計是否計入這個人">計入留任率</th><th style="width:124px">到職日</th><th style="width:124px">離職日</th><th style="width:124px">小卡效期起</th><th style="width:124px">小卡效期迄</th>${certTh}<th>登入帳號</th>`;
+        : `${codeTh('100px')}<th style="width:94px">姓名</th><th style="width:110px">區域</th><th style="width:110px">角色</th><th style="width:90px" title="留任率統計是否計入這個人">計入留任率</th><th style="width:90px">全職/兼職</th><th style="width:124px">到職日</th><th style="width:124px">離職日</th><th style="width:130px">離職原因</th><th style="width:124px">小卡效期起</th><th style="width:124px">小卡效期迄</th>${certTh}<th>登入帳號</th>`;
   const cells = (r) => isOpt ? `<td><input type="text" name="name" value="${esc(r.name)}" aria-label="名稱"></td><td><input type="number" name="sort" value="${r.sort}" aria-label="排序"></td>`
     : tab === 'sc' ? `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="代碼"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="名稱"></td><td><input type="number" name="sort" value="${r.sort}" aria-label="排序"></td>`
       : tab === 'cg' ? `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編" style="width:90px"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名" style="width:84px"></td><td><input type="text" name="national_id" value="${esc(r.national_id || '')}" aria-label="身分證字號"></td><td>${regionSel('region', r.region)}</td><td><input type="date" name="hire_date" value="${esc(r.hire_date || '')}" aria-label="到職日"></td><td><input type="date" name="resign_date" value="${esc(r.resign_date || '')}" aria-label="離職日"></td><td>${leadSupSel(r.lead_supervisor_staff_id)}</td><td><input type="date" name="card_valid_from" value="${esc(r.card_valid_from || '')}" aria-label="小卡效期起"></td><td><input type="date" name="card_valid_to" value="${esc(r.card_valid_to || '')}" aria-label="小卡效期迄"></td>${certCells(r, 'cg')}`
-        : `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編" style="width:90px"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名" style="width:84px"></td><td>${regionSel('region', r.region)}</td><td>${roleSel(r.role)}</td><td style="text-align:center"><input type="checkbox" name="count_in_retention" ${r.count_in_retention ? 'checked' : ''} title="留任率統計是否計入這個人" aria-label="計入留任率" style="width:18px;height:18px;accent-color:var(--accent)"></td><td><input type="date" name="hire_date" value="${esc(r.hire_date || '')}" aria-label="到職日"></td><td><input type="date" name="resign_date" value="${esc(r.resign_date || '')}" aria-label="離職日"></td><td><input type="date" name="card_valid_from" value="${esc(r.card_valid_from || '')}" aria-label="小卡效期起"></td><td><input type="date" name="card_valid_to" value="${esc(r.card_valid_to || '')}" aria-label="小卡效期迄"></td>${certCells(r, 'staff')}<td class="small">${
+        : `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編" style="width:90px"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名" style="width:84px"></td><td>${regionSel('region', r.region)}</td><td>${roleSel(r.role)}</td><td style="text-align:center"><input type="checkbox" name="count_in_retention" ${r.count_in_retention ? 'checked' : ''} title="留任率統計是否計入這個人" aria-label="計入留任率" style="width:18px;height:18px;accent-color:var(--accent)"></td><td>${employmentSel(r.employment_type)}</td><td><input type="date" name="hire_date" value="${esc(r.hire_date || '')}" aria-label="到職日"></td><td><input type="date" name="resign_date" value="${esc(r.resign_date || '')}" aria-label="離職日"></td><td>${resignReasonSel(r.resign_reason)}</td><td><input type="date" name="card_valid_from" value="${esc(r.card_valid_from || '')}" aria-label="小卡效期起"></td><td><input type="date" name="card_valid_to" value="${esc(r.card_valid_to || '')}" aria-label="小卡效期迄"></td>${certCells(r, 'staff')}<td class="small">${
             r.user_id
               ? `已連結${isDirector() ? ` <button type="button" class="link" data-acct="reset" data-id="${r.id}">重設密碼</button>` : ''}${isAdmin() ? ` <button type="button" class="link" style="color:var(--bad)" data-acct="delete" data-id="${r.id}">刪除帳號</button>` : ''}`
               : `<span class="faint">未連結</span>${isDirector() && r.id ? ` <button type="button" class="link" data-acct="create" data-id="${r.id}">建立帳號</button>` : ''}`
@@ -4316,7 +4411,7 @@ async function viewAdmin(tab) {
   <div class="tbox"><table class="t" style="min-width:640px">
     <thead><tr>${head}<th style="width:80px">啟用</th><th style="width:90px"></th>${canDelete ? '<th style="width:70px"></th>' : ''}</tr></thead>
     <tbody>${displayRows.map((r) => `<tr data-id="${r.id}"${(tab === 'cg' || tab === 'staff') && r.active && certSetOf(r).size === 0 ? ' style="background:var(--warn-bg)"' : ''}>${cells(r)}<td><input type="checkbox" name="active" ${r.active ? 'checked' : ''} aria-label="啟用" style="width:20px;height:20px;accent-color:var(--accent)"></td><td><button type="button" class="btn small" data-save>儲存</button></td>${canDelete ? `<td><button type="button" class="link" style="color:var(--bad)" data-del="${r.id}">刪除</button></td>` : ''}</tr>`).join('')}
-      <tr data-new>${cells({ name: '', sort: (rows.length ? Math.max(...rows.map((r) => r.sort || 0)) + 1 : 1), role: 'supervisor', count_in_retention: true, region: tab === 'cg' || tab === 'staff' ? (me.region || '') : '' })}<td><input type="checkbox" name="active" checked aria-label="啟用" style="width:20px;height:20px;accent-color:var(--accent)"></td><td><button type="button" class="btn small primary" data-add>新增</button></td>${canDelete ? '<td></td>' : ''}</tr>
+      <tr data-new>${cells({ name: '', sort: (rows.length ? Math.max(...rows.map((r) => r.sort || 0)) + 1 : 1), role: 'supervisor', count_in_retention: true, employment_type: 'full', region: tab === 'cg' || tab === 'staff' ? (me.region || '') : '' })}<td><input type="checkbox" name="active" checked aria-label="啟用" style="width:20px;height:20px;accent-color:var(--accent)"></td><td><button type="button" class="btn small primary" data-add>新增</button></td>${canDelete ? '<td></td>' : ''}</tr>
     </tbody></table></div>
   <div id="ua-extra"></div>`;
   const read = (tr) => {
@@ -4337,7 +4432,9 @@ async function viewAdmin(tab) {
     if (tab === 'staff') {
       b.code = $('[name=code]', tr).value.trim() || null; b.region = $('[name=region]', tr).value || null; b.role = $('[name=role]', tr).value;
       b.count_in_retention = $('[name=count_in_retention]', tr).checked;
+      b.employment_type = $('[name=employment_type]', tr).value || 'full';
       b.hire_date = $('[name=hire_date]', tr).value || null; b.resign_date = $('[name=resign_date]', tr).value || null;
+      b.resign_reason = $('[name=resign_reason]', tr).value || null;
       b.card_valid_from = $('[name=card_valid_from]', tr).value || null; b.card_valid_to = $('[name=card_valid_to]', tr).value || null;
       if (b.resign_date) b.active = false;
     }
