@@ -6333,11 +6333,13 @@ async function drawReportA12(box, exportBtn) {
    start_date 落在該月最後一天（含）以前，且 end_date 是空的或落在該月第一天
    （含）以後——即該月份期間有重疊的在案個案，不分區域/狀態），跟範本的
    備註定義逐字對應。
-   居督人數＝跟「統計→留任率統計」「報表中心→A12」同一套「居家服務督導員」
-   母體（staff.count_in_retention=true），只看到職日／離職日是否跟該月重疊，
-   不受留任率的剔除原因（兼職/屆齡退休…）影響——那些是留任率「有效總人數」
-   的算法，這裡要的是「這個月實際有幾位督導在提供服務」的人力配置，概念
-   不同，故不套用那套剔除邏輯。
+   居督人數＝「統計→留任率統計」「報表中心→A12」同一套「居家服務督導員」
+   母體（staff.count_in_retention=true），再加上業務負責人（is_business_owner
+   =true，例如同時實際帶案的主任）——A12 把業務負責人獨立算一類，是因為
+   評鑑留任率報表要求職稱分類分開列；這裡要算的是「這個月實際有幾位督導
+   在提供服務」的人力配置，業務負責人如果本人也帶案，就該算進居督人力。
+   只看到職日／離職日是否跟該月重疊，不受留任率的剔除原因（兼職/屆齡
+   退休…）影響——那些是留任率「有效總人數」的算法，概念不同，不套用。
    平均服務量＝Math.floor(當月在案人數÷居督人數)，整數無條件捨去，跟範本
    數字逐月核對一致（例如 428÷10=42.8 範本顯示 42，不是四捨五入的 43）。 ---- */
 const A7_MONTH_CN = ['一月', '二月', '三月', '四月', '五月', '六月', '七月', '八月', '九月', '十月', '十一月', '十二月'];
@@ -6349,7 +6351,7 @@ async function computeA7Breakdown(y) {
     const monthStart = `${y + 1911}-${String(m).padStart(2, '0')}-01`;
     const monthEnd = `${y + 1911}-${String(m).padStart(2, '0')}-${String(new Date(y + 1911, m, 0).getDate()).padStart(2, '0')}`;
     const inCase = caseRows.filter((r) => r.service_start_date && r.service_start_date <= monthEnd && (!r.end_date || r.end_date >= monthStart)).length;
-    const supList = L.staff.filter((s) => s.count_in_retention && s.hire_date && s.hire_date <= monthEnd && (!s.resign_date || s.resign_date >= monthStart))
+    const supList = L.staff.filter((s) => (s.count_in_retention || s.is_business_owner) && s.hire_date && s.hire_date <= monthEnd && (!s.resign_date || s.resign_date >= monthStart))
       .sort((a, b) => (a.code || '').localeCompare(b.code || '', undefined, { numeric: true }));
     const supCount = supList.length;
     const avg = supCount ? Math.floor(inCase / supCount) : null;
@@ -6367,7 +6369,7 @@ async function drawReportA7(box, exportBtn) {
   const years = []; for (let k = currentRocYM().y + 1; k >= 113; k--) years.push(k);
   const noteText = `※${y}年度平均每位居家督導員每月服務量 ${bd.totalAvg === null ? '—' : bd.totalAvg} 人`;
   box.innerHTML = `
-  <div class="head" style="margin-bottom:0"><div><h2 style="margin:0">A7 居家服務人力設置情形（居督人力比）</h2><div class="muted small" style="margin-top:4px">格式比照評鑑用「${y}年度服務案量」範本；當月在案人數＝案件管理「服務已開始且尚未結案」的總人數，居督人數＝「管理→督導」勾選「計入留任率」的人員當月是否在職。</div></div></div>
+  <div class="head" style="margin-bottom:0"><div><h2 style="margin:0">A7 居家服務人力設置情形（居督人力比）</h2><div class="muted small" style="margin-top:4px">格式比照評鑑用「${y}年度服務案量」範本；當月在案人數＝案件管理「服務已開始且尚未結案」的總人數，居督人數＝「管理→督導」勾選「計入留任率」或「業務負責人」的人員當月是否在職。</div></div></div>
   <div class="card filters" style="margin-bottom:16px">
     <label class="inline-check">民國年度 <select id="a7Year">${years.map((k) => opt(k, `${k}年`, y)).join('')}</select></label>
   </div>
