@@ -4357,6 +4357,8 @@ function adminTabsHtml(activeKey) {
 let adminCodeSortDir = { cg: 'asc', staff: 'asc' };
 // 離職/停用人員預設隱藏，跟居服員稽核/個督檢核同一套規則，勾選後才展開顯示。
 let adminShowInactive = { cg: false, staff: false };
+// 搜尋姓名/員編，cg/staff 兩個分頁各自獨立記住。
+let adminSearch = { cg: '', staff: '' };
 // 證照篩選：快捷（點證照統計數字）跟進階（漏斗按鈕開的 popover）共用同一套
 // conditions/noneAny 狀態，兩邊操作都是改同一個物件，才不會條件互相打架。
 // quickMode 決定「已持有／未持有」切換目前顯示哪種人數、以及點擊快捷證照時
@@ -4476,8 +4478,11 @@ async function viewAdmin(tab) {
           <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:4px">${certTotalsItems}</div>
         </div>
       </div>` : '';
-  // 離職/停用人員預設隱藏（跟居服員稽核/個督檢核一致），勾選「顯示離職」才展開。
-  const baseRows = (tab === 'cg' || tab === 'staff') ? rows.filter((r) => adminShowInactive[tab] || r.active) : rows;
+  // 離職/停用人員預設隱藏（跟居服員稽核/個督檢核一致），勾選「顯示離職」才展開；
+  // 搜尋姓名/員編跟顯示離職是獨立條件，兩個同時套用。
+  const searchQ = (tab === 'cg' || tab === 'staff') ? adminSearch[tab].trim().toLowerCase() : '';
+  const rowMatchesSearch = (r) => !searchQ || r.name.toLowerCase().includes(searchQ) || (r.code || '').toLowerCase().includes(searchQ);
+  const baseRows = (tab === 'cg' || tab === 'staff') ? rows.filter((r) => (adminShowInactive[tab] || r.active) && rowMatchesSearch(r)) : rows;
   // 快捷（conditions 裡設成跟目前 quickMode 同方向的那幾張）跟進階篩選共用同一組
   // conditions／noneAny；只看在職人員——已離職的人不用再追著補證照。
   const activeConditions = (tab === 'cg' || tab === 'staff') ? Object.entries(certFilter.conditions).filter(([, v]) => v === 'have' || v === 'missing') : [];
@@ -4499,6 +4504,7 @@ async function viewAdmin(tab) {
   ${tab === 'staff' ? '<div class="card small" style="margin-bottom:16px;color:var(--ink2)">先新增人員資料並填好員編、儲存後，再用「建立帳號」設定密碼即可（登入帳號＝員編）。主任與管理者可以判定拒案、刪除紀錄、管理選項；行政僅能編輯個案清單的「結案箱年度」。</div>' : ''}
   ${(tab === 'cg' || tab === 'staff') ? `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px 16px;margin-bottom:12px">
     <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px">
+      <input type="search" id="adminSearchQ" placeholder="搜尋姓名、員編" value="${esc(adminSearch[tab])}" style="width:160px" aria-label="搜尋">
       <label class="inline-check" style="margin:0"><input type="checkbox" id="adminShowInactive" ${adminShowInactive[tab] ? 'checked' : ''}>顯示離職/停用${inactiveCount ? ` <span class="small muted">（${inactiveCount}）</span>` : ''}</label>
       ${filterActive ? `<span class="small muted">符合篩選條件：<strong>${displayRows.length}</strong> 人　<button type="button" class="link" id="adminFilterClearInline">清除篩選</button></span>` : ''}
     </div>
@@ -4600,6 +4606,7 @@ async function viewAdmin(tab) {
     viewAdmin(tab);
   };
   if (tab === 'cg' || tab === 'staff') $('#adminShowInactive').onchange = (e) => { adminShowInactive[tab] = e.target.checked; viewAdmin(tab); };
+  if (tab === 'cg' || tab === 'staff') $('#adminSearchQ').oninput = (e) => { adminSearch[tab] = e.target.value; viewAdmin(tab); };
   if (tab === 'cg' || tab === 'staff') {
     // 快捷證照統計：點一下＝用目前「已持有／未持有」方向設條件，再點一次＝取消。
     $$('[data-quickcert]').forEach((el) => (el.onclick = () => {
