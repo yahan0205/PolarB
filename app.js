@@ -452,7 +452,7 @@ async function render() {
     else if (h === '#/cases' && canSeePage('cases')) await viewCases();
     else if (h === '#/report' && canSeePage('report')) await viewReport();
     else if ((m = h.match(/^#\/stats(?:\/(overview|monthly|reconciliation|edu_credit|meeting|retention))?$/)) && canSeePage('stats')) await viewStats(m[1]);
-    else if ((m = h.match(/^#\/reports(?:\/(a3|a11|b72|meeting|turnover|a12))?$/)) && canSeePage('reports')) await viewReportCenter(m[1]);
+    else if ((m = h.match(/^#\/reports(?:\/(a3|a11|b72|meeting|turnover|a12|a7))?$/)) && canSeePage('reports')) await viewReportCenter(m[1]);
     else if (h === '#/admin/rotation' && isAdmin()) await viewRotationAdmin();
     else if ((m = h.match(/^#\/admin(?:\/(\w+))?$/)) && canSeePage('admin')) await viewAdmin(m[1] || 'units');
     else main.innerHTML = '<div class="card empty">找不到這個頁面。<a href="#/">回問案列表</a></div>';
@@ -1513,7 +1513,7 @@ const STATS_TABS = [['overview', '派案統計'], ['monthly', '每月個案數�
 // 跟 STATS_TABS 同一個用途：導覽列（drawNav）跟頁面內的子分頁（viewReportCenter）
 // 共用這份清單，兩邊才會永遠一致。報表中心不像「統計」有逐分頁的頁面權限，
 // 三份報表都跟著 'reports' 這一個 page_key 走。
-const REPORT_TABS = [['a3', 'A3 個督檢核'], ['a11', 'A11 派案紀錄'], ['b72', 'B7-2 家電訪總表'], ['meeting', 'A3 月會團督出席'], ['turnover', 'google月報'], ['a12', 'A12 留任率']];
+const REPORT_TABS = [['a3', 'A3 個督檢核'], ['a11', 'A11 派案紀錄'], ['b72', 'B7-2 家電訪總表'], ['meeting', 'A3 月會團督出席'], ['turnover', 'google月報'], ['a12', 'A12 留任率'], ['a7', 'A7 居督人力比']];
 const statState = { year: new Date().getFullYear() - 1911, region: '全部', sub: 'overview' };
 async function viewStats(sub) {
   if (sub) statState.sub = sub;
@@ -5892,6 +5892,7 @@ async function drawReportCenterBody(box) {
   else if (reportCenterState.sub === 'meeting') await drawReportMeetingAttendance(box, exportBtn);
   else if (reportCenterState.sub === 'turnover') await drawReportTurnover(box, exportBtn);
   else if (reportCenterState.sub === 'a12') await drawReportA12(box, exportBtn);
+  else if (reportCenterState.sub === 'a7') await drawReportA7(box, exportBtn);
   else await drawReportA3(box, exportBtn);
 }
 
@@ -6322,6 +6323,72 @@ async function drawReportA12(box, exportBtn) {
       [], [note],
     ];
     download(`A12留任率_${y}年.csv`, lines);
+  };
+}
+
+/* ---- A7：居家服務人力設置情形（居督人力比），格式比照評鑑用「XX年度服務
+   案量」範本：月份／當月在案人數／居督人數／平均服務量，表格下方附一行
+   年度平均備註。
+   當月在案人數＝case_roster 裡「服務已開始且尚未結案」的總人數（service_
+   start_date 落在該月最後一天（含）以前，且 end_date 是空的或落在該月第一天
+   （含）以後——即該月份期間有重疊的在案個案，不分區域/狀態），跟範本的
+   備註定義逐字對應。
+   居督人數＝跟「統計→留任率統計」「報表中心→A12」同一套「居家服務督導員」
+   母體（staff.count_in_retention=true），只看到職日／離職日是否跟該月重疊，
+   不受留任率的剔除原因（兼職/屆齡退休…）影響——那些是留任率「有效總人數」
+   的算法，這裡要的是「這個月實際有幾位督導在提供服務」的人力配置，概念
+   不同，故不套用那套剔除邏輯。
+   平均服務量＝Math.floor(當月在案人數÷居督人數)，整數無條件捨去，跟範本
+   數字逐月核對一致（例如 428÷10=42.8 範本顯示 42，不是四捨五入的 43）。 ---- */
+const A7_MONTH_CN = ['一月', '二月', '三月', '四月', '五月', '六月', '七月', '八月', '九月', '十月', '十一月', '十二月'];
+let reportA7State = { year: currentRocYM().y };
+async function computeA7Breakdown(y) {
+  const caseRows = await db.all('case_roster', { select: 'service_start_date,end_date' });
+  const months = A7_MONTH_CN.map((label, i) => {
+    const m = i + 1;
+    const monthStart = `${y + 1911}-${String(m).padStart(2, '0')}-01`;
+    const monthEnd = `${y + 1911}-${String(m).padStart(2, '0')}-${String(new Date(y + 1911, m, 0).getDate()).padStart(2, '0')}`;
+    const inCase = caseRows.filter((r) => r.service_start_date && r.service_start_date <= monthEnd && (!r.end_date || r.end_date >= monthStart)).length;
+    const supCount = L.staff.filter((s) => s.count_in_retention && s.hire_date && s.hire_date <= monthEnd && (!s.resign_date || s.resign_date >= monthStart)).length;
+    const avg = supCount ? Math.floor(inCase / supCount) : null;
+    return { label, inCase, supCount, avg };
+  });
+  const totalInCase = months.reduce((a, m) => a + m.inCase, 0);
+  const totalSup = months.reduce((a, m) => a + m.supCount, 0);
+  const totalAvg = totalSup ? Math.floor(totalInCase / totalSup) : null;
+  return { y, months, totalInCase, totalSup, totalAvg };
+}
+async function drawReportA7(box, exportBtn) {
+  box.innerHTML = '<p class="muted">載入中…</p>';
+  const y = reportA7State.year;
+  const bd = await computeA7Breakdown(y);
+  const years = []; for (let k = currentRocYM().y + 1; k >= 113; k--) years.push(k);
+  const noteText = `※${y}年度平均每位居家督導員每月服務量 ${bd.totalAvg === null ? '—' : bd.totalAvg} 人`;
+  box.innerHTML = `
+  <div class="head" style="margin-bottom:0"><div><h2 style="margin:0">A7 居家服務人力設置情形（居督人力比）</h2><div class="muted small" style="margin-top:4px">格式比照評鑑用「${y}年度服務案量」範本；當月在案人數＝案件管理「服務已開始且尚未結案」的總人數，居督人數＝「管理→督導」勾選「計入留任率」的人員當月是否在職。</div></div></div>
+  <div class="card filters" style="margin-bottom:16px">
+    <label class="inline-check">民國年度 <select id="a7Year">${years.map((k) => opt(k, `${k}年`, y)).join('')}</select></label>
+  </div>
+  <div class="card">
+    <h2 style="margin:0 0 14px;text-align:center">${y}年度居家服務案量</h2>
+    <div class="tbox"><table class="t">
+      <thead><tr><th>月份</th><th class="num">當月在案<br>人數</th><th class="num">居督人數</th><th class="num">平均<br>服務量</th></tr></thead>
+      <tbody>${bd.months.map((m) => `<tr><td>${esc(m.label)}</td><td class="num">${m.inCase}</td><td class="num">${m.supCount}</td><td class="num">${m.avg === null ? '—' : m.avg}</td></tr>`).join('')}
+        <tr style="font-weight:700"><td>總計</td><td class="num">${bd.totalInCase.toLocaleString()}</td><td class="num">${bd.totalSup}</td><td class="num">${bd.totalAvg === null ? '—' : bd.totalAvg}</td></tr></tbody>
+    </table></div>
+    <p class="small" style="margin:10px 0 0">備註：每月在案人數：指該月份期間，服務已開始且尚未結案的總人數。</p>
+    <p class="small" style="margin:4px 0 0">${esc(noteText)}</p>
+  </div>`;
+  $('#a7Year').onchange = (e) => { reportA7State.year = Number(e.target.value); drawReportA7(box, exportBtn); };
+  exportBtn.onclick = () => {
+    const lines = [
+      [`${y}年度居家服務案量`],
+      ['月份', '當月在案人數', '居督人數', '平均服務量'],
+      ...bd.months.map((m) => [m.label, m.inCase, m.supCount, m.avg === null ? '' : m.avg]),
+      ['總計', bd.totalInCase, bd.totalSup, bd.totalAvg === null ? '' : bd.totalAvg],
+      [], ['備註：每月在案人數：指該月份期間，服務已開始且尚未結案的總人數。'], [noteText],
+    ];
+    download(`A7居督人力比_${y}年.csv`, lines);
   };
 }
 
