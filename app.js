@@ -4359,6 +4359,10 @@ let adminCodeSortDir = { cg: 'asc', staff: 'asc' };
 let adminShowInactive = { cg: false, staff: false };
 // 搜尋姓名/員編，cg/staff 兩個分頁各自獨立記住。
 let adminSearch = { cg: '', staff: '' };
+// viewAdmin 每次都要重抓資料庫（async），搜尋欄打字時一個字就觸發一次，容易
+// 新舊 render 互相蓋過；用遞增序號只讓最後一次呼叫真的畫面重畫，較舊的直接
+// 放棄，避免畫面閃爍/游標跳掉。
+let adminRenderSeq = 0;
 // 證照篩選：快捷（點證照統計數字）跟進階（漏斗按鈕開的 popover）共用同一套
 // conditions/noneAny 狀態，兩邊操作都是改同一個物件，才不會條件互相打架。
 // quickMode 決定「已持有／未持有」切換目前顯示哪種人數、以及點擊快捷證照時
@@ -4377,8 +4381,14 @@ async function viewAdmin(tab) {
   if (tab === 'pageperm') return viewPagePermAdmin();
   if (tab === 'perm') return viewBusinessPermAdmin();
   if (!ADMIN_TABS[tab]) tab = 'units';
+  // 搜尋欄打字時：先記住目前游標在哪，重抓資料庫這段 await 期間如果使用者
+  // 又打了字（觸發更新的一次呼叫），這次舊的呼叫就直接放棄，不要蓋掉畫面。
+  const mySeq = ++adminRenderSeq;
+  const focusEl = document.activeElement;
+  const focusInfo = (focusEl && focusEl.id === 'adminSearchQ') ? { id: focusEl.id, start: focusEl.selectionStart, end: focusEl.selectionEnd } : null;
   const T = ADMIN_TABS[tab];
   const rows = await db.all(T.table, { order: tab === 'cg' || tab === 'staff' ? 'active.desc,code,name' : 'active.desc,sort,name' });
+  if (mySeq !== adminRenderSeq) return;
   if (tab === 'cg' || tab === 'staff') {
     const dir = adminCodeSortDir[tab] === 'asc' ? 1 : -1;
     rows.sort((a, b) => dir * (a.code || '').localeCompare(b.code || '', undefined, { numeric: true }));
@@ -4393,6 +4403,7 @@ async function viewAdmin(tab) {
       certMap.get(pk).add(r.cert_key);
     });
   }
+  if (mySeq !== adminRenderSeq) return;
   const certSetOf = (r) => certMap.get(`${tab === 'staff' ? 's' : 'c'}${r.id}`) || new Set();
   const certFilter = adminCertFilter[tab];
   const isOpt = !['cg', 'staff', 'sc'].includes(tab);
@@ -4607,6 +4618,12 @@ async function viewAdmin(tab) {
   };
   if (tab === 'cg' || tab === 'staff') $('#adminShowInactive').onchange = (e) => { adminShowInactive[tab] = e.target.checked; viewAdmin(tab); };
   if (tab === 'cg' || tab === 'staff') $('#adminSearchQ').oninput = (e) => { adminSearch[tab] = e.target.value; viewAdmin(tab); };
+  // 搜尋欄重畫後把游標還原回去，不然每打一個字整張表重畫，輸入框會被換成
+  // 新的 DOM 節點、焦點跟游標位置都會不見，打字變成要一直重新點回去。
+  if (focusInfo) {
+    const el = document.getElementById(focusInfo.id);
+    if (el) { el.focus(); el.setSelectionRange(focusInfo.start, focusInfo.end); }
+  }
   if (tab === 'cg' || tab === 'staff') {
     // 快捷證照統計：點一下＝用目前「已持有／未持有」方向設條件，再點一次＝取消。
     $$('[data-quickcert]').forEach((el) => (el.onclick = () => {
