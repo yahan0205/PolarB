@@ -4617,7 +4617,20 @@ async function viewAdmin(tab) {
     draw();
   };
   if (tab === 'cg' || tab === 'staff') $('#adminShowInactive').onchange = (e) => { adminShowInactive[tab] = e.target.checked; draw(); };
-  if (tab === 'cg' || tab === 'staff') $('#adminSearchQ').oninput = (e) => { adminSearch[tab] = e.target.value; draw(); };
+  // 注音/拼音等輸入法選字中（compositionstart~compositionend之間）如果重畫
+  // 整頁、把輸入框整個換成新的 DOM 節點，會打斷組字，導致還沒選完字就被
+  // 強制送出。選字中只更新狀態、不重畫；選字結束（compositionend）或非
+  // 輸入法的一般輸入（英數、刪除、貼上）才真的觸發 draw()。
+  if (tab === 'cg' || tab === 'staff') {
+    const searchInput = $('#adminSearchQ');
+    searchInput.addEventListener('compositionstart', () => { searchInput.dataset.composing = '1'; });
+    searchInput.addEventListener('compositionend', (e) => { delete searchInput.dataset.composing; adminSearch[tab] = e.target.value; draw(); });
+    searchInput.oninput = (e) => {
+      adminSearch[tab] = e.target.value;
+      if (e.isComposing || searchInput.dataset.composing) return;
+      draw();
+    };
+  }
   // 搜尋欄重畫後把游標還原回去，不然每打一個字整張表重畫，輸入框會被換成
   // 新的 DOM 節點、焦點跟游標位置都會不見，打字變成要一直重新點回去。這裡
   // draw() 是純同步重畫（不用等資料庫），跟觸發它的那個 input 事件在同一輪
