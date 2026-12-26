@@ -6349,9 +6349,11 @@ async function computeA7Breakdown(y) {
     const monthStart = `${y + 1911}-${String(m).padStart(2, '0')}-01`;
     const monthEnd = `${y + 1911}-${String(m).padStart(2, '0')}-${String(new Date(y + 1911, m, 0).getDate()).padStart(2, '0')}`;
     const inCase = caseRows.filter((r) => r.service_start_date && r.service_start_date <= monthEnd && (!r.end_date || r.end_date >= monthStart)).length;
-    const supCount = L.staff.filter((s) => s.count_in_retention && s.hire_date && s.hire_date <= monthEnd && (!s.resign_date || s.resign_date >= monthStart)).length;
+    const supList = L.staff.filter((s) => s.count_in_retention && s.hire_date && s.hire_date <= monthEnd && (!s.resign_date || s.resign_date >= monthStart))
+      .sort((a, b) => (a.code || '').localeCompare(b.code || '', undefined, { numeric: true }));
+    const supCount = supList.length;
     const avg = supCount ? Math.floor(inCase / supCount) : null;
-    return { label, inCase, supCount, avg };
+    return { label, inCase, supList, supCount, avg };
   });
   const totalInCase = months.reduce((a, m) => a + m.inCase, 0);
   const totalSup = months.reduce((a, m) => a + m.supCount, 0);
@@ -6373,7 +6375,7 @@ async function drawReportA7(box, exportBtn) {
     <h2 style="margin:0 0 14px;text-align:center">${y}年度居家服務案量</h2>
     <div class="tbox"><table class="t">
       <thead><tr><th>月份</th><th class="num">當月在案<br>人數</th><th class="num">居督人數</th><th class="num">平均<br>服務量</th></tr></thead>
-      <tbody>${bd.months.map((m) => `<tr><td>${esc(m.label)}</td><td class="num">${m.inCase}</td><td class="num">${m.supCount}</td><td class="num">${m.avg === null ? '—' : m.avg}</td></tr>`).join('')}
+      <tbody>${bd.months.map((m) => `<tr><td>${esc(m.label)}</td><td class="num">${m.inCase}</td><td class="num" style="cursor:help" title="${esc(m.supList.map((s) => s.name).join('、') || '（無）')}">${m.supCount}</td><td class="num">${m.avg === null ? '—' : m.avg}</td></tr>`).join('')}
         <tr style="font-weight:700"><td>總計</td><td class="num">${bd.totalInCase.toLocaleString()}</td><td class="num">${bd.totalSup}</td><td class="num">${bd.totalAvg === null ? '—' : bd.totalAvg}</td></tr></tbody>
     </table></div>
     <p class="small" style="margin:10px 0 0">備註：每月在案人數：指該月份期間，服務已開始且尚未結案的總人數。</p>
