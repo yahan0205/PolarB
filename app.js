@@ -1643,10 +1643,13 @@ function computeRetentionBreakdown(y) {
     const withReason = pool.map((s) => {
       const reason = retentionExcludeReason(s);
       if (!reason) return { s, reason: null, relevant: false };
-      // 兼職人員是永久性質，不分年度都排除；其餘三種剔除原因只在離職生效的
-      // 那一年度排除，其他年度這個人仍正常列入在職人員（例如前一年整年
-      // 在職，只是年底才異動，不影響前一年的留任率）。
-      const relevant = reason === '兼職人員' || (resignEffectiveDate(s) >= yearStart && resignEffectiveDate(s) <= yearEnd);
+      // 兼職人員是持續性質，只要這一年度有在職（不論是否離職）就排除；其餘
+      // 三種剔除原因只在離職生效的那一年度排除，其他年度這個人仍正常列入
+      // 在職人員（例如前一年整年在職，只是年底才異動，不影響前一年留任率；
+      // 也不會因為兼職人員已經離職多年，還一直出現在往後每一年的剔除名單）。
+      const relevant = reason === '兼職人員'
+        ? (s.hire_date && s.hire_date <= yearEnd && (!s.resign_date || s.resign_date >= yearStart))
+        : (resignEffectiveDate(s) >= yearStart && resignEffectiveDate(s) <= yearEnd);
       return { s, reason, relevant };
     });
     const eligible = withReason.filter((x) => !x.relevant).map((x) => x.s);
