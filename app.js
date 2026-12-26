@@ -4359,10 +4359,6 @@ let adminCodeSortDir = { cg: 'asc', staff: 'asc' };
 let adminShowInactive = { cg: false, staff: false };
 // 搜尋姓名/員編，cg/staff 兩個分頁各自獨立記住。
 let adminSearch = { cg: '', staff: '' };
-// viewAdmin 每次都要重抓資料庫（async），搜尋欄打字時一個字就觸發一次，容易
-// 新舊 render 互相蓋過；用遞增序號只讓最後一次呼叫真的畫面重畫，較舊的直接
-// 放棄，避免畫面閃爍/游標跳掉。
-let adminRenderSeq = 0;
 // 證照篩選：快捷（點證照統計數字）跟進階（漏斗按鈕開的 popover）共用同一套
 // conditions/noneAny 狀態，兩邊操作都是改同一個物件，才不會條件互相打架。
 // quickMode 決定「已持有／未持有」切換目前顯示哪種人數、以及點擊快捷證照時
@@ -4381,14 +4377,8 @@ async function viewAdmin(tab) {
   if (tab === 'pageperm') return viewPagePermAdmin();
   if (tab === 'perm') return viewBusinessPermAdmin();
   if (!ADMIN_TABS[tab]) tab = 'units';
-  // 搜尋欄打字時：先記住目前游標在哪，重抓資料庫這段 await 期間如果使用者
-  // 又打了字（觸發更新的一次呼叫），這次舊的呼叫就直接放棄，不要蓋掉畫面。
-  const mySeq = ++adminRenderSeq;
-  const focusEl = document.activeElement;
-  const focusInfo = (focusEl && focusEl.id === 'adminSearchQ') ? { id: focusEl.id, start: focusEl.selectionStart, end: focusEl.selectionEnd } : null;
   const T = ADMIN_TABS[tab];
   const rows = await db.all(T.table, { order: tab === 'cg' || tab === 'staff' ? 'active.desc,code,name' : 'active.desc,sort,name' });
-  if (mySeq !== adminRenderSeq) return;
   if (tab === 'cg' || tab === 'staff') {
     const dir = adminCodeSortDir[tab] === 'asc' ? 1 : -1;
     rows.sort((a, b) => dir * (a.code || '').localeCompare(b.code || '', undefined, { numeric: true }));
@@ -4403,7 +4393,17 @@ async function viewAdmin(tab) {
       certMap.get(pk).add(r.cert_key);
     });
   }
-  if (mySeq !== adminRenderSeq) return;
+  // 排序／顯示離職／搜尋／證照篩選都只是換個方式呈現同一批已經撈回來的
+  // rows/certMap，不需要重抓資料庫，所以全部包進 draw() 同步重畫；只有存檔／
+  // 新增／刪除／帳號這些真的改了資料庫的動作才呼叫全域 render() 整頁重載。
+  // 這樣搜尋欄打字每次都是同一個事件處理常式內同步重畫，不會因為等資料庫
+  // 回應讓輸入框在使用者還在打字時被換成新節點、造成游標跑掉或字元遺漏。
+  draw();
+  function draw() {
+  // 重畫前先記住搜尋欄游標位置，重畫後還原——innerHTML 整個換新，舊的輸入框
+  // 節點會被整個丟掉換成新的，游標/焦點不會自動帶過去。
+  const focusEl = document.activeElement;
+  const focusSel = (focusEl && focusEl.id === 'adminSearchQ') ? { start: focusEl.selectionStart, end: focusEl.selectionEnd } : null;
   const certSetOf = (r) => certMap.get(`${tab === 'staff' ? 's' : 'c'}${r.id}`) || new Set();
   const certFilter = adminCertFilter[tab];
   const isOpt = !['cg', 'staff', 'sc'].includes(tab);
@@ -4614,15 +4614,18 @@ async function viewAdmin(tab) {
   }));
   if (tab === 'cg' || tab === 'staff') $('#th-admincode').onclick = () => {
     adminCodeSortDir[tab] = adminCodeSortDir[tab] === 'asc' ? 'desc' : 'asc';
-    viewAdmin(tab);
+    draw();
   };
-  if (tab === 'cg' || tab === 'staff') $('#adminShowInactive').onchange = (e) => { adminShowInactive[tab] = e.target.checked; viewAdmin(tab); };
-  if (tab === 'cg' || tab === 'staff') $('#adminSearchQ').oninput = (e) => { adminSearch[tab] = e.target.value; viewAdmin(tab); };
+  if (tab === 'cg' || tab === 'staff') $('#adminShowInactive').onchange = (e) => { adminShowInactive[tab] = e.target.checked; draw(); };
+  if (tab === 'cg' || tab === 'staff') $('#adminSearchQ').oninput = (e) => { adminSearch[tab] = e.target.value; draw(); };
   // 搜尋欄重畫後把游標還原回去，不然每打一個字整張表重畫，輸入框會被換成
-  // 新的 DOM 節點、焦點跟游標位置都會不見，打字變成要一直重新點回去。
-  if (focusInfo) {
-    const el = document.getElementById(focusInfo.id);
-    if (el) { el.focus(); el.setSelectionRange(focusInfo.start, focusInfo.end); }
+  // 新的 DOM 節點、焦點跟游標位置都會不見，打字變成要一直重新點回去。這裡
+  // draw() 是純同步重畫（不用等資料庫），跟觸發它的那個 input 事件在同一輪
+  // 執行完畢，所以不會有「使用者還在打字、畫面卻卡在舊的那次非同步結果」
+  // 的競爭問題。
+  if (focusSel) {
+    const el = document.getElementById('adminSearchQ');
+    if (el) { el.focus(); el.setSelectionRange(focusSel.start, focusSel.end); }
   }
   if (tab === 'cg' || tab === 'staff') {
     // 快捷證照統計：點一下＝用目前「已持有／未持有」方向設條件，再點一次＝取消。
@@ -4630,10 +4633,10 @@ async function viewAdmin(tab) {
       const k = el.dataset.quickcert;
       if (certFilter.conditions[k] === certFilter.quickMode) delete certFilter.conditions[k];
       else certFilter.conditions[k] = certFilter.quickMode;
-      viewAdmin(tab);
+      draw();
     }));
-    $$('[data-quickmode]').forEach((btn) => (btn.onclick = () => { certFilter.quickMode = btn.dataset.quickmode; viewAdmin(tab); }));
-    if ($('#adminFilterClearInline')) $('#adminFilterClearInline').onclick = () => { certFilter.conditions = {}; certFilter.noneAny = false; viewAdmin(tab); };
+    $$('[data-quickmode]').forEach((btn) => (btn.onclick = () => { certFilter.quickMode = btn.dataset.quickmode; draw(); }));
+    if ($('#adminFilterClearInline')) $('#adminFilterClearInline').onclick = () => { certFilter.conditions = {}; certFilter.noneAny = false; draw(); };
     // 進階篩選 popover：選單/勾選只改本地 draft，按「套用篩選」才寫回 certFilter
     // 並重畫；「清除篩選」直接清空並重畫。點 popover 外面或按 Esc 單純關閉、不套用。
     const popWrap = $('#advFilterWrap'); const pop = $('#advFilterPop'); const btn = $('#advFilterBtn');
@@ -4654,8 +4657,8 @@ async function viewAdmin(tab) {
     };
     $('#advNoneAny').onchange = (e) => { draft.noneAny = e.target.checked; };
     $$('[data-advcond]').forEach((sel) => (sel.onchange = () => { draft.conditions[sel.dataset.advcond] = sel.value === 'any' ? undefined : sel.value; }));
-    $('#advApplyBtn').onclick = () => { certFilter.conditions = draft.conditions; certFilter.noneAny = draft.noneAny; closePop(); viewAdmin(tab); };
-    $('#advClearBtn').onclick = () => { certFilter.conditions = {}; certFilter.noneAny = false; closePop(); viewAdmin(tab); };
+    $('#advApplyBtn').onclick = () => { certFilter.conditions = draft.conditions; certFilter.noneAny = draft.noneAny; closePop(); draw(); };
+    $('#advClearBtn').onclick = () => { certFilter.conditions = {}; certFilter.noneAny = false; closePop(); draw(); };
   }
   $$('[data-save]').forEach((btn) => (btn.onclick = async () => {
     const tr = btn.closest('tr'); const b = read(tr);
@@ -4705,6 +4708,7 @@ async function viewAdmin(tab) {
       catch (e) { toast(e.message, true); }
     }
   }));
+  } // end draw()
   if (tab === 'units') await drawUnitAbbrSection($('#ua-extra'));
 }
 
