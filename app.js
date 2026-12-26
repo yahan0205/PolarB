@@ -1627,21 +1627,37 @@ const RETENTION_CATEGORIES = [
   ['supervisor', '居家服務督導員', () => L.staff.filter((s) => s.count_in_retention)],
   ['caregiver', '居家照顧服務員', () => L.cg],
 ];
+const addDays = (dateStr, n) => {
+  const d = new Date(dateStr);
+  d.setDate(d.getDate() + n);
+  return d.toISOString().slice(0, 10);
+};
+// 離職日是最後上班日（當天仍在職），離職「生效」算隔天：12/31 離職的人整年
+// 都算在職，異動歸屬到隔一年度——配合評鑑報告對跨年交界異動的認列方式
+// （例如 12/31 離職、隔年 1/1 轉任個管，前一年整年留任，排除算隔一年度）。
+const resignEffectiveDate = (s) => (s.resign_date ? addDays(s.resign_date, 1) : null);
 function computeRetentionBreakdown(y) {
   const yearStart = `${y + 1911}-01-01`, yearEnd = `${y + 1911}-12-31`;
   const categories = RETENTION_CATEGORIES.map(([key, label, getPool]) => {
     const pool = getPool();
-    const withReason = pool.map((s) => ({ s, reason: retentionExcludeReason(s) }));
-    const eligible = withReason.filter((x) => !x.reason).map((x) => x.s);
-    const excluded = withReason.filter((x) => x.reason);
-    const excludedRelevant = excluded.filter(({ s }) => s.hire_date && s.hire_date <= yearEnd && (!s.resign_date || s.resign_date >= yearStart));
-    const beginList = eligible.filter((s) => s.hire_date && s.hire_date <= yearStart && (!s.resign_date || s.resign_date >= yearStart));
+    const withReason = pool.map((s) => {
+      const reason = retentionExcludeReason(s);
+      if (!reason) return { s, reason: null, relevant: false };
+      // 兼職人員是永久性質，不分年度都排除；其餘三種剔除原因只在離職生效的
+      // 那一年度排除，其他年度這個人仍正常列入在職人員（例如前一年整年
+      // 在職，只是年底才異動，不影響前一年的留任率）。
+      const relevant = reason === '兼職人員' || (resignEffectiveDate(s) >= yearStart && resignEffectiveDate(s) <= yearEnd);
+      return { s, reason, relevant };
+    });
+    const eligible = withReason.filter((x) => !x.relevant).map((x) => x.s);
+    const excludedRelevant = withReason.filter((x) => x.relevant);
+    const beginList = eligible.filter((s) => s.hire_date && s.hire_date <= yearStart && (!s.resign_date || resignEffectiveDate(s) > yearStart));
     // 新進／離職名單依日期排序（年初到年底），方便跟評鑑報告的敘述順序對照。
     const newHireList = eligible.filter((s) => s.hire_date && s.hire_date >= yearStart && s.hire_date <= yearEnd).sort((a, b) => a.hire_date.localeCompare(b.hire_date));
-    const endList = eligible.filter((s) => s.hire_date && s.hire_date <= yearEnd && (!s.resign_date || s.resign_date > yearEnd));
-    // 當年度離職名單：年初在職或當年度新進（屬於年度總人數 A），但離職日落在
-    // 這一年之內，所以沒有留在期末在職名單裡的人。
-    const leftList = eligible.filter((s) => s.resign_date && s.resign_date >= yearStart && s.resign_date <= yearEnd && s.hire_date && s.hire_date <= yearEnd).sort((a, b) => a.resign_date.localeCompare(b.resign_date));
+    const endList = eligible.filter((s) => s.hire_date && s.hire_date <= yearEnd && (!s.resign_date || resignEffectiveDate(s) > yearEnd));
+    // 當年度離職名單：年初在職或當年度新進（屬於年度總人數 A），但離職生效日
+    // 落在這一年之內，所以沒有留在期末在職名單裡的人。
+    const leftList = eligible.filter((s) => s.resign_date && resignEffectiveDate(s) >= yearStart && resignEffectiveDate(s) <= yearEnd && s.hire_date && s.hire_date <= yearEnd).sort((a, b) => a.resign_date.localeCompare(b.resign_date));
     const A = beginList.length + newHireList.length, C = endList.length, B = A - C;
     return { key, label, beginList, newHireList, endList, leftList, excludedRelevant, A, B, C, rate: A ? (C / A) * 100 : null };
   });
