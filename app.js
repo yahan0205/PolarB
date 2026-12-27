@@ -1609,6 +1609,16 @@ const quickResignExcluded = (s) => {
 // 四種剔除標準，符合其中一種就整個人從統計母體剔除（不分年度）：兼職人員、
 // 屆齡退休、內部轉任個管人員（這兩種看 resign_reason，離職時手動選填，staff/
 // caregivers 都有這個欄位）、到職三個月內離職（日期算得出來，不用額外欄位）。
+// 身分標籤（可複選）：取代舊的 count_in_retention/is_business_owner 兩個各自
+// 獨立的布林欄位，統一成一個陣列欄位，留任率、A12、A7 等報表都讀同一份
+// duty_tags，不用每加一份新報表就要重新兜一次「這幾個布林要 OR 在一起」的
+// 組合（漏掉就會算錯人數，A7 居督人數起初漏算業務負責人就是這樣來的）。
+// 跟 staff.role（登入權限層級：supervisor/director/admin/clerk）是不同概念，
+// 不要混用：role 決定「這個人能做什麼操作」，duty_tags 決定「這個人算不算
+// 某種統計身分」，兩者可以不一致（例如 role=admin 的主任，也可能同時身兼
+// 居督，duty_tags 要勾居家服務督導員）。
+const DUTY_TAGS = [['supervisor', '居家服務督導員'], ['owner', '業務負責人']];
+const hasDuty = (s, tag) => Array.isArray(s.duty_tags) && s.duty_tags.includes(tag);
 const retentionExcludeReason = (s) => {
   if (s.employment_type === 'part') return '兼職人員';
   if (s.resign_reason === '屆齡退休') return '屆齡退休';
@@ -1623,8 +1633,8 @@ const retentionExcludeReason = (s) => {
 // 「統計→留任率統計」頁面跟「報表中心→A12」報表共用，避免兩邊各自算一次、
 // 之後改公式要改兩個地方。
 const RETENTION_CATEGORIES = [
-  ['director', '業務負責人', () => L.staff.filter((s) => s.is_business_owner)],
-  ['supervisor', '居家服務督導員', () => L.staff.filter((s) => s.count_in_retention)],
+  ['director', '業務負責人', () => L.staff.filter((s) => hasDuty(s, 'owner'))],
+  ['supervisor', '居家服務督導員', () => L.staff.filter((s) => hasDuty(s, 'supervisor'))],
   ['caregiver', '居家照顧服務員', () => L.cg],
 ];
 const addDays = (dateStr, n) => {
@@ -4410,6 +4420,9 @@ async function viewAdmin(tab) {
   const regionSel = (name, cur) => `<select name="${name}" style="width:100%">${opt('', '—', cur)}${REGIONS.map((r) => opt(r, r, cur)).join('')}</select>`;
   const roleSel = (cur) => `<select name="role" style="width:100%">${[['supervisor', '督導'], ['director', '主任'], ['admin', '管理者'], ['clerk', '行政']].map(([v, l]) => opt(v, l, cur)).join('')}</select>`;
   const employmentSel = (cur) => `<select name="employment_type" style="width:100%">${[['full', '全職'], ['part', '兼職']].map(([v, l]) => opt(v, l, cur || 'full')).join('')}</select>`;
+  // 身分標籤：可複選的 checkbox 群組，取代舊的 count_in_retention/is_business_owner
+  // 兩個獨立布林欄位（見 DUTY_TAGS/hasDuty）。跟 role 權限下拉是分開的兩組欄位。
+  const dutyTagsCb = (cur) => `<div style="display:flex;flex-direction:column;gap:2px">${DUTY_TAGS.map(([v, l]) => `<label class="inline-check small" style="margin:0;white-space:nowrap"><input type="checkbox" name="duty_${v}" ${(cur || []).includes(v) ? 'checked' : ''} style="width:16px;height:16px;accent-color:var(--accent)">${esc(l)}</label>`).join('')}</div>`;
   const resignReasonSel = (cur) => `<select name="resign_reason" style="width:100%">${opt('', '—', cur || '')}${['一般離職', '屆齡退休', '內部轉任個管人員', '其他'].map((l) => opt(l, l, cur || '')).join('')}</select>`;
   // 離職細項原因：跟 resign_reason（留任率剔除用的大分類）分開，純粹給「離職原因
   // 分析」累積統計用，不影響留任率計算。用 <optgroup> 分組對應報告裡的三大類
@@ -4432,11 +4445,11 @@ async function viewAdmin(tab) {
   const head = isOpt ? '<th>名稱</th><th style="width:110px">排序</th>'
     : tab === 'sc' ? '<th style="width:110px">代碼</th><th>名稱</th><th style="width:110px">排序</th>'
       : tab === 'cg' ? `${codeTh('100px')}<th style="width:94px">姓名</th><th style="width:140px">身分證字號</th><th style="width:110px">區域</th><th style="width:90px">全職/兼職</th><th style="width:124px">到職日</th><th style="width:124px">離職日</th><th style="width:130px">離職原因</th><th style="width:150px" title="純粹累積統計用，不影響留任率計算">離職細項原因</th><th style="width:130px">主責居督</th><th style="width:124px">小卡效期起</th><th style="width:124px">小卡效期迄</th>${certTh}`
-        : `${codeTh('100px')}<th style="width:94px">姓名</th><th style="width:110px">區域</th><th style="width:110px">角色</th><th style="width:90px" title="留任率統計是否計入這個人">計入留任率</th><th style="width:90px" title="評鑑 A12 留任率報表的「業務負責人」分類，跟 role 權限無關">業務負責人</th><th style="width:90px">全職/兼職</th><th style="width:124px">到職日</th><th style="width:124px">離職日</th><th style="width:130px">離職原因</th><th style="width:150px" title="純粹累積統計用，不影響留任率計算">離職細項原因</th><th style="width:124px">小卡效期起</th><th style="width:124px">小卡效期迄</th>${certTh}<th>登入帳號</th>`;
+        : `${codeTh('100px')}<th style="width:94px">姓名</th><th style="width:110px">區域</th><th style="width:110px">角色</th><th style="width:150px" title="可複選，影響留任率/A12/A7 等各項統計報表怎麼分類這個人，跟「角色」權限無關">身分（可複選）</th><th style="width:90px">全職/兼職</th><th style="width:124px">到職日</th><th style="width:124px">離職日</th><th style="width:130px">離職原因</th><th style="width:150px" title="純粹累積統計用，不影響留任率計算">離職細項原因</th><th style="width:124px">小卡效期起</th><th style="width:124px">小卡效期迄</th>${certTh}<th>登入帳號</th>`;
   const cells = (r) => isOpt ? `<td><input type="text" name="name" value="${esc(r.name)}" aria-label="名稱"></td><td><input type="number" name="sort" value="${r.sort}" aria-label="排序"></td>`
     : tab === 'sc' ? `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="代碼"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="名稱"></td><td><input type="number" name="sort" value="${r.sort}" aria-label="排序"></td>`
       : tab === 'cg' ? `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編" style="width:90px"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名" style="width:84px"></td><td><input type="text" name="national_id" value="${esc(r.national_id || '')}" aria-label="身分證字號"></td><td>${regionSel('region', r.region)}</td><td>${employmentSel(r.employment_type)}</td><td><input type="date" name="hire_date" value="${esc(r.hire_date || '')}" aria-label="到職日"></td><td><input type="date" name="resign_date" value="${esc(r.resign_date || '')}" aria-label="離職日"></td><td>${resignReasonSel(r.resign_reason)}</td><td>${resignDetailSel(r.resign_detail)}</td><td>${leadSupSel(r.lead_supervisor_staff_id)}</td><td><input type="date" name="card_valid_from" value="${esc(r.card_valid_from || '')}" aria-label="小卡效期起"></td><td><input type="date" name="card_valid_to" value="${esc(r.card_valid_to || '')}" aria-label="小卡效期迄"></td>${certCells(r, 'cg')}`
-        : `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編" style="width:90px"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名" style="width:84px"></td><td>${regionSel('region', r.region)}</td><td>${roleSel(r.role)}</td><td style="text-align:center"><input type="checkbox" name="count_in_retention" ${r.count_in_retention ? 'checked' : ''} title="留任率統計是否計入這個人" aria-label="計入留任率" style="width:18px;height:18px;accent-color:var(--accent)"></td><td style="text-align:center"><input type="checkbox" name="is_business_owner" ${r.is_business_owner ? 'checked' : ''} title="評鑑 A12 留任率報表的「業務負責人」分類，跟 role 權限無關" aria-label="業務負責人" style="width:18px;height:18px;accent-color:var(--accent)"></td><td>${employmentSel(r.employment_type)}</td><td><input type="date" name="hire_date" value="${esc(r.hire_date || '')}" aria-label="到職日"></td><td><input type="date" name="resign_date" value="${esc(r.resign_date || '')}" aria-label="離職日"></td><td>${resignReasonSel(r.resign_reason)}</td><td>${resignDetailSel(r.resign_detail)}</td><td><input type="date" name="card_valid_from" value="${esc(r.card_valid_from || '')}" aria-label="小卡效期起"></td><td><input type="date" name="card_valid_to" value="${esc(r.card_valid_to || '')}" aria-label="小卡效期迄"></td>${certCells(r, 'staff')}<td class="small">${
+        : `<td><input type="text" name="code" value="${esc(r.code || '')}" aria-label="員編" style="width:90px"></td><td><input type="text" name="name" value="${esc(r.name)}" aria-label="姓名" style="width:84px"></td><td>${regionSel('region', r.region)}</td><td>${roleSel(r.role)}</td><td>${dutyTagsCb(r.duty_tags)}</td><td>${employmentSel(r.employment_type)}</td><td><input type="date" name="hire_date" value="${esc(r.hire_date || '')}" aria-label="到職日"></td><td><input type="date" name="resign_date" value="${esc(r.resign_date || '')}" aria-label="離職日"></td><td>${resignReasonSel(r.resign_reason)}</td><td>${resignDetailSel(r.resign_detail)}</td><td><input type="date" name="card_valid_from" value="${esc(r.card_valid_from || '')}" aria-label="小卡效期起"></td><td><input type="date" name="card_valid_to" value="${esc(r.card_valid_to || '')}" aria-label="小卡效期迄"></td>${certCells(r, 'staff')}<td class="small">${
             r.user_id
               ? `已連結${isDirector() ? ` <button type="button" class="link" data-acct="reset" data-id="${r.id}">重設密碼</button>` : ''}${isAdmin() ? ` <button type="button" class="link" style="color:var(--bad)" data-acct="delete" data-id="${r.id}">刪除帳號</button>` : ''}`
               : `<span class="faint">未連結</span>${isDirector() && r.id ? ` <button type="button" class="link" data-acct="create" data-id="${r.id}">建立帳號</button>` : ''}`
@@ -4540,7 +4553,7 @@ async function viewAdmin(tab) {
   <div class="tbox"><table class="t" style="min-width:640px">
     <thead><tr>${head}<th style="width:80px">啟用</th><th style="width:90px"></th>${canDelete ? '<th style="width:70px"></th>' : ''}</tr></thead>
     <tbody>${displayRows.map((r) => `<tr data-id="${r.id}"${(tab === 'cg' || tab === 'staff') && r.active && certSetOf(r).size === 0 ? ' style="background:var(--warn-bg)"' : ''}>${cells(r)}<td><input type="checkbox" name="active" ${r.active ? 'checked' : ''} aria-label="啟用" style="width:20px;height:20px;accent-color:var(--accent)"></td><td><button type="button" class="btn small" data-save>儲存</button></td>${canDelete ? `<td><button type="button" class="link" style="color:var(--bad)" data-del="${r.id}">刪除</button></td>` : ''}</tr>`).join('')}
-      <tr data-new>${cells({ name: '', sort: (rows.length ? Math.max(...rows.map((r) => r.sort || 0)) + 1 : 1), role: 'supervisor', count_in_retention: true, employment_type: 'full', region: tab === 'cg' || tab === 'staff' ? (me.region || '') : '' })}<td><input type="checkbox" name="active" checked aria-label="啟用" style="width:20px;height:20px;accent-color:var(--accent)"></td><td><button type="button" class="btn small primary" data-add>新增</button></td>${canDelete ? '<td></td>' : ''}</tr>
+      <tr data-new>${cells({ name: '', sort: (rows.length ? Math.max(...rows.map((r) => r.sort || 0)) + 1 : 1), role: 'supervisor', duty_tags: ['supervisor'], employment_type: 'full', region: tab === 'cg' || tab === 'staff' ? (me.region || '') : '' })}<td><input type="checkbox" name="active" checked aria-label="啟用" style="width:20px;height:20px;accent-color:var(--accent)"></td><td><button type="button" class="btn small primary" data-add>新增</button></td>${canDelete ? '<td></td>' : ''}</tr>
     </tbody></table></div>
   <div id="ua-extra"></div>`;
   const read = (tr) => {
@@ -4563,8 +4576,7 @@ async function viewAdmin(tab) {
     }
     if (tab === 'staff') {
       b.code = $('[name=code]', tr).value.trim() || null; b.region = $('[name=region]', tr).value || null; b.role = $('[name=role]', tr).value;
-      b.count_in_retention = $('[name=count_in_retention]', tr).checked;
-      b.is_business_owner = $('[name=is_business_owner]', tr).checked;
+      b.duty_tags = DUTY_TAGS.map(([v]) => v).filter((v) => $(`[name=duty_${v}]`, tr).checked);
       b.employment_type = $('[name=employment_type]', tr).value || 'full';
       b.hire_date = $('[name=hire_date]', tr).value || null; b.resign_date = $('[name=resign_date]', tr).value || null;
       b.resign_reason = $('[name=resign_reason]', tr).value || null;
@@ -6334,8 +6346,8 @@ async function drawReportA12(box, exportBtn) {
    （含）以後——即該月份期間有重疊的在案個案，不分區域/狀態），跟範本的
    備註定義逐字對應。
    居督人數＝「統計→留任率統計」「報表中心→A12」同一套「居家服務督導員」
-   母體（staff.count_in_retention=true），再加上業務負責人（is_business_owner
-   =true，例如同時實際帶案的主任）——A12 把業務負責人獨立算一類，是因為
+   母體（staff.duty_tags 包含 supervisor），再加上業務負責人（duty_tags 包含
+   owner，例如同時實際帶案的主任）——A12 把業務負責人獨立算一類，是因為
    評鑑留任率報表要求職稱分類分開列；這裡要算的是「這個月實際有幾位督導
    在提供服務」的人力配置，業務負責人如果本人也帶案，就該算進居督人力。
    只看到職日／離職日是否跟該月重疊，不受留任率的剔除原因（兼職/屆齡
@@ -6351,7 +6363,7 @@ async function computeA7Breakdown(y) {
     const monthStart = `${y + 1911}-${String(m).padStart(2, '0')}-01`;
     const monthEnd = `${y + 1911}-${String(m).padStart(2, '0')}-${String(new Date(y + 1911, m, 0).getDate()).padStart(2, '0')}`;
     const inCase = caseRows.filter((r) => r.service_start_date && r.service_start_date <= monthEnd && (!r.end_date || r.end_date >= monthStart)).length;
-    const supList = L.staff.filter((s) => (s.count_in_retention || s.is_business_owner) && s.hire_date && s.hire_date <= monthEnd && (!s.resign_date || s.resign_date >= monthStart))
+    const supList = L.staff.filter((s) => (hasDuty(s, 'supervisor') || hasDuty(s, 'owner')) && s.hire_date && s.hire_date <= monthEnd && (!s.resign_date || s.resign_date >= monthStart))
       .sort((a, b) => (a.code || '').localeCompare(b.code || '', undefined, { numeric: true }));
     const supCount = supList.length;
     const avg = supCount ? Math.floor(inCase / supCount) : null;
