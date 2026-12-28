@@ -2695,7 +2695,27 @@ async function drawEduCredit(box) {
     </tr>`).join('') || `<tr><td colspan="13" class="empty">${allItems.length ? '沒有符合條件的人員。' : '還沒有上傳稽核名單。'}</td></tr>`}</tbody>
     </table></div>
   </div>`;
-  $('#ecQ').oninput = (e) => { eduCreditState.q = e.target.value; render(); };
+  // 搜尋框跟問案/個案清單同樣的問題：每次輸入都整個重畫，框本身被換掉、焦點跟
+  // 游標位置跟著不見，中文注音/拼音選字選到一半更會被直接打斷送出。比照同一套
+  // 解法：組字期間不重畫，等組字結束才重畫；重畫完把焦點、游標位置還原回去。
+  const ecQ = $('#ecQ');
+  let ecQComposing = false;
+  const scheduleEcQDraw = () => {
+    clearTimeout(render._t);
+    render._t = setTimeout(() => {
+      const cursor = ecQ.selectionStart;
+      render();
+      const el = $('#ecQ');
+      if (el) { el.focus(); el.setSelectionRange(cursor, cursor); }
+    }, 250);
+  };
+  ecQ.addEventListener('compositionstart', () => { ecQComposing = true; });
+  ecQ.addEventListener('compositionend', () => { ecQComposing = false; eduCreditState.q = ecQ.value; scheduleEcQDraw(); });
+  ecQ.oninput = (e) => {
+    eduCreditState.q = e.target.value;
+    if (ecQComposing) return;
+    scheduleEcQDraw();
+  };
   $('#ecExport')?.addEventListener('click', () => exportEduCredit(items));
   if (!canEdit) return;
 
@@ -3557,9 +3577,29 @@ async function viewCases() {
   drawCaseRosterTable(box, { ...base, audit: EMPTY_AUDIT, auditLoading: true });
   try {
     const audit = await loadCaseAudit(base);
-    if (stillOnThisPage()) drawCaseRosterTable(box, { ...base, audit, auditLoading: false });
+    if (stillOnThisPage()) redrawCaseRosterPreservingSearch(box, { ...base, audit, auditLoading: false });
   } catch (e) {
     if (stillOnThisPage()) toast('缺漏稽核資料載入失敗：' + e.message, true);
+  }
+}
+// 背景稽核計算（約 5 秒）跑完後要整個重畫個案清單表格，這個時機點跟使用者有沒有在
+// 打字完全無關——使用者往往早就在搜尋框打字找案子了。直接重畫會把 #rfQ 這個輸入框
+// 節點整個換掉，打斷游標位置，如果剛好正在用注音/拼音選字，組字會被強制中斷、字直接
+// 被送出去，就是「打字提前被終止」的成因。所以這個外部觸發的重畫也要做跟使用者自己
+// 打字觸發的重畫（drawCaseRosterTable 內的 compositionstart/end）同樣的保護：組字中
+// 就先不重畫、等組字結束再重畫；重畫完把焦點、游標位置還原回去。
+function redrawCaseRosterPreservingSearch(box, data) {
+  const rfQ = document.getElementById('rfQ');
+  if (rfQ && rfQ.dataset.composing) {
+    rfQ.addEventListener('compositionend', () => redrawCaseRosterPreservingSearch(box, data), { once: true });
+    return;
+  }
+  const wasFocused = rfQ === document.activeElement;
+  const cursor = wasFocused ? rfQ.selectionStart : null;
+  drawCaseRosterTable(box, data);
+  if (wasFocused) {
+    const el = document.getElementById('rfQ');
+    if (el) { el.focus(); el.setSelectionRange(cursor, cursor); }
   }
 }
 
@@ -3798,8 +3838,11 @@ function drawCaseRosterTable(box, data) {
         if (el) { el.focus(); el.setSelectionRange(cursor, cursor); }
       }, 250);
     };
-    rfQ.addEventListener('compositionstart', () => { qComposing = true; });
-    rfQ.addEventListener('compositionend', () => { qComposing = false; caseRosterState.q = rfQ.value; scheduleDraw(); });
+    // dataset.composing 額外存一份組字狀態在 DOM 節點上（不只是這個 draw() closure
+    // 內的區域變數），讓背景稽核算完之後那次「外部觸發」的重畫（見 viewCases()/
+    // redrawCaseRosterPreservingSearch()）也查得到使用者正不正在組字。
+    rfQ.addEventListener('compositionstart', () => { qComposing = true; rfQ.dataset.composing = '1'; });
+    rfQ.addEventListener('compositionend', () => { qComposing = false; delete rfQ.dataset.composing; caseRosterState.q = rfQ.value; scheduleDraw(); });
     rfQ.oninput = (e) => {
       caseRosterState.q = e.target.value;
       if (qComposing) return; // 組字過程中先不重畫，等 compositionend 再重畫
@@ -5251,7 +5294,27 @@ async function viewCaregiverAuditList() {
     </table></div>`;
     $$('[data-region]').forEach((b) => (b.onclick = () => { cgAuditState.region = b.dataset.region; draw(); }));
     $('#cgaShowInactive').onchange = (e) => { cgAuditState.showInactive = e.target.checked; draw(); };
-    $('#cgaQ').oninput = (e) => { cgAuditState.q = e.target.value; draw(); };
+    // 搜尋框跟問案/個案清單同樣的問題：每次輸入都整個重畫，框本身被換掉、焦點跟
+    // 游標位置跟著不見，中文注音/拼音選字選到一半更會被直接打斷送出。比照同一套
+    // 解法：組字期間不重畫，等組字結束才重畫；重畫完把焦點、游標位置還原回去。
+    const cgaQ = $('#cgaQ');
+    let cgaQComposing = false;
+    const scheduleCgaQDraw = () => {
+      clearTimeout(draw._t);
+      draw._t = setTimeout(() => {
+        const cursor = cgaQ.selectionStart;
+        draw();
+        const el = $('#cgaQ');
+        if (el) { el.focus(); el.setSelectionRange(cursor, cursor); }
+      }, 250);
+    };
+    cgaQ.addEventListener('compositionstart', () => { cgaQComposing = true; });
+    cgaQ.addEventListener('compositionend', () => { cgaQComposing = false; cgAuditState.q = cgaQ.value; scheduleCgaQDraw(); });
+    cgaQ.oninput = (e) => {
+      cgAuditState.q = e.target.value;
+      if (cgaQComposing) return;
+      scheduleCgaQDraw();
+    };
     $('#th-cgacode').onclick = () => { cgAuditState.codeSort = cgAuditState.codeSort === 'asc' ? 'desc' : 'asc'; draw(); };
     $$('tr.click').forEach((tr) => (tr.onclick = () => { location.hash = `#/cgaudit/${tr.dataset.id}`; }));
     $('#cgaListNew')?.addEventListener('click', () => openCgAuditPicker(editableCgs));
@@ -6151,7 +6214,27 @@ function drawMeetingAttendanceBody(box, roster, map) {
   $('#mtYear', box).onchange = (e) => { meetingState.rocYear = Number(e.target.value); drawMeetingAttendance(box); };
   $('#mtType', box).onchange = (e) => { meetingState.type = e.target.value; drawMeetingAttendanceBody(box, roster, map); };
   $('#mtStatus', box).onchange = (e) => { meetingState.status = e.target.value; drawMeetingAttendanceBody(box, roster, map); };
-  $('#mtQ', box).oninput = (e) => { meetingState.q = e.target.value; drawMeetingAttendanceBody(box, roster, map); };
+  // 搜尋框跟問案/個案清單同樣的問題：每次輸入都整個重畫，框本身被換掉、焦點跟
+  // 游標位置跟著不見，中文注音/拼音選字選到一半更會被直接打斷送出。比照同一套
+  // 解法：組字期間不重畫，等組字結束才重畫；重畫完把焦點、游標位置還原回去。
+  const mtQ = $('#mtQ', box);
+  let mtQComposing = false;
+  const scheduleMtQDraw = () => {
+    clearTimeout(drawMeetingAttendanceBody._t);
+    drawMeetingAttendanceBody._t = setTimeout(() => {
+      const cursor = mtQ.selectionStart;
+      drawMeetingAttendanceBody(box, roster, map);
+      const el = $('#mtQ', box);
+      if (el) { el.focus(); el.setSelectionRange(cursor, cursor); }
+    }, 250);
+  };
+  mtQ.addEventListener('compositionstart', () => { mtQComposing = true; });
+  mtQ.addEventListener('compositionend', () => { mtQComposing = false; meetingState.q = mtQ.value; scheduleMtQDraw(); });
+  mtQ.oninput = (e) => {
+    meetingState.q = e.target.value;
+    if (mtQComposing) return;
+    scheduleMtQDraw();
+  };
   $$('[data-mtregion]', box).forEach((el) => {
     el.onclick = () => { meetingState.region = el.dataset.mtregion; drawMeetingAttendanceBody(box, roster, map); };
   });
