@@ -2163,34 +2163,81 @@ async function parseRevenueFile(file) {
   const ws = wb.Sheets[wb.SheetNames.includes('服務紀錄總表') ? '服務紀錄總表' : wb.SheetNames[0]];
   const aoa = XLSX.utils.sheet_to_json(ws, { header: 1 });
   const idx = indexHeaders(aoa[2]);
-  const need = ['姓名', '服務類別1.補助2.自費', '申報費用(S)+(A)', '民眾自費金額', '督導員姓名'];
+  const need = ['姓名', '身分證字號', '服務類別1.補助2.自費', '申報費用(S)+(A)', '民眾自費金額', '督導員姓名'];
   const missingHeaders = need.filter((h) => idx[h] === undefined);
   const bySupervisor = new Map();
+  const byCase = new Map();
   let total = 0, skipped = 0;
   if (!missingHeaders.length) {
-    let lastName = '';
+    let lastName = '', lastNid = '';
     for (const row of aoa.slice(4)) {
       if (!row || !row.some((c) => c !== undefined && c !== '' && c !== null)) continue;
       total++;
-      const nameCell = row[idx['姓名']];
+      const nameCell = row[idx['姓名']], nidCell = row[idx['身分證字號']];
       if (nameCell !== undefined && nameCell !== null && String(nameCell).trim() !== '') lastName = String(nameCell).trim();
-      if (!lastName) { skipped++; continue; }
+      if (nidCell !== undefined && nidCell !== null && String(nidCell).trim() !== '') lastNid = String(nidCell).trim();
+      if (!lastName || !lastNid) { skipped++; continue; }
       const supervisor = String(row[idx['督導員姓名']] ?? '').trim();
       if (!supervisor) { skipped++; continue; }
       const payType = String(row[idx['服務類別1.補助2.自費']] ?? '').trim();
       const fee = row[idx['申報費用(S)+(A)']], selfPayFee = row[idx['民眾自費金額']];
+      const subsidyAdd = (payType === '補助' || payType === '1') && isNum(fee) ? Number(fee) : 0;
+      const selfPayAdd = isNum(selfPayFee) && Number(selfPayFee) ? Number(selfPayFee) : 0;
       const cur = bySupervisor.get(supervisor) || { supervisor, subsidyFee: 0, selfPayFee: 0 };
-      if ((payType === '補助' || payType === '1') && isNum(fee)) cur.subsidyFee += Number(fee);
-      if (isNum(selfPayFee) && Number(selfPayFee)) cur.selfPayFee += Number(selfPayFee);
+      cur.subsidyFee += subsidyAdd; cur.selfPayFee += selfPayAdd;
       bySupervisor.set(supervisor, cur);
+      const curCase = byCase.get(lastNid) || { nationalId: lastNid, name: lastName, subsidyFee: 0, selfPayFee: 0 };
+      curCase.subsidyFee += subsidyAdd; curCase.selfPayFee += selfPayAdd;
+      byCase.set(lastNid, curCase);
     }
   }
-  return { bySupervisor, total, skipped, missingHeaders };
+  return { bySupervisor, byCase, total, skipped, missingHeaders };
+}
+
+async function saveCaseRevenueStats(y, m, rows) {
+  await rest('DELETE', 'case_revenue_monthly', { params: { roc_year: `eq.${y}`, roc_month: `eq.${m}` } });
+  if (rows.length) await db.insertMany('case_revenue_monthly', rows.map((r) => ({ roc_year: y, roc_month: m, ...r })));
 }
 
 async function saveRevenueStats(y, m, rows) {
   await rest('DELETE', 'supervisor_revenue_stats', { params: { roc_year: `eq.${y}`, roc_month: `eq.${m}` } });
   if (rows.length) await db.insertMany('supervisor_revenue_stats', rows.map((r) => ({ roc_year: y, roc_month: m, ...r })));
+}
+
+// 個案業績趨勢（連續下滑警示）：從「出現第一筆業績的月份」開始，看到資料涵蓋的
+// 最後一個月為止，逐月取業績合計（這段期間沒有資料的月份視為0，代表那個月沒有
+// 計費服務，是真的信號，不是缺資料）；從最後一個月往回數，只要連續「不升反降
+// 或持平」就算進連續下滑月數，但至少要有2次真的下降（不是只打平）才算，且至少
+// 連續3個月才列入警示，避免正常波動被誤判。
+function computeDecliningCases(caseRows) {
+  const byNid = new Map();
+  for (const r of caseRows) {
+    const cur = byNid.get(r.national_id) || { nationalId: r.national_id, name: r.case_name, byMonth: new Map() };
+    cur.byMonth.set(r.roc_month, Number(r.total_fee) || 0);
+    byNid.set(r.national_id, cur);
+  }
+  const lastMonth = Math.max(0, ...caseRows.map((r) => r.roc_month));
+  const out = [];
+  for (const c of byNid.values()) {
+    const months = [...c.byMonth.keys()].sort((a, b) => a - b);
+    const firstMonth = months.find((m) => c.byMonth.get(m) > 0);
+    if (firstMonth === undefined || firstMonth >= lastMonth) continue;
+    const values = [];
+    for (let m = firstMonth; m <= lastMonth; m++) values.push(c.byMonth.get(m) || 0);
+    let streak = 0, strictDrops = 0;
+    for (let i = values.length - 1; i > 0; i--) {
+      if (values[i] <= values[i - 1]) { streak++; if (values[i] < values[i - 1]) strictDrops++; } else break;
+    }
+    if (streak < 3 || strictDrops < 2) continue;
+    const peak = Math.max(...values);
+    const latest = values[values.length - 1];
+    out.push({
+      nationalId: c.nationalId, name: c.name, streak,
+      latest, prev: values[values.length - 2], peak,
+      dropPct: peak ? ((peak - latest) / peak) * 100 : 0,
+    });
+  }
+  return out.sort((a, b) => (b.streak - a.streak) || (b.dropPct - a.dropPct));
 }
 
 let revenueState = null;
@@ -2199,7 +2246,15 @@ async function drawRevenueStats(box) {
   const canEdit = isDirector();
   const y = revenueState.year;
   const years = []; for (let k = currentRocYM().y + 1; k >= 115; k--) years.push(k);
-  const rows = await db.all('supervisor_revenue_stats', { roc_year: `eq.${y}` });
+  const [rows, caseRows, roster] = await Promise.all([
+    db.all('supervisor_revenue_stats', { roc_year: `eq.${y}` }),
+    db.all('case_revenue_monthly', { roc_year: `eq.${y}` }),
+    db.all('case_roster', { select: 'national_id,name,status,lead_supervisor,lead_caregiver,city,district' }),
+  ]);
+  const rosterByNid = new Map(roster.filter((r) => r.national_id).map((r) => [r.national_id, r]));
+  const decliningCases = computeDecliningCases(caseRows)
+    .map((c) => ({ ...c, roster: rosterByNid.get(c.nationalId) }))
+    .filter((c) => !c.roster || c.roster.status === '服務中');
   const byMonth = Array.from({ length: 12 }, (_, i) => {
     const m = i + 1;
     const mrows = rows.filter((r) => r.roc_month === m);
@@ -2292,6 +2347,23 @@ async function drawRevenueStats(box) {
     <div style="display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:10px">
       ${pivotRows.map((pr, i) => `<span class="small" style="display:flex;align-items:center;gap:4px"><span style="width:10px;height:10px;border-radius:50%;background:${CHART_PALETTE[i % CHART_PALETTE.length]};display:inline-block"></span>${esc(L.staffById[pr.staffId]?.name || '未知人員')}</span>`).join('')}
     </div>
+  </div>
+  <div class="card" style="margin-top:16px">
+    <h2 style="margin:0 0 10px">${y} 年個案業績趨勢分析（連續下滑警示）</h2>
+    <p class="small muted" style="margin:0 0 10px">抓出業績連續至少3個月「不升反降」且其中至少2次真的下降的在案個案（只列「服務中」狀態，排除已結案、暫停）。這是用服務金額趨勢判斷，不是額度使用率，單純提早發現可能流失或服務量萎縮的個案，實際狀況仍要請居督確認。</p>
+    <div class="tbox"><table class="t"><thead><tr><th>個案姓名</th><th>名冊狀態</th><th>主責居督</th><th>區域</th><th class="num">最近月業績</th><th class="num">上月業績</th><th class="num">連續下滑月數</th><th class="num">近期最高月業績</th><th class="num">目前降幅</th></tr></thead>
+    <tbody>${decliningCases.map((c) => `<tr>
+      <td>${esc(c.name)}</td>
+      <td>${c.roster ? esc(c.roster.status) : '<span class="muted">（名冊無資料）</span>'}</td>
+      <td>${esc(c.roster?.lead_supervisor || '—')}</td>
+      <td>${esc(c.roster ? `${c.roster.city || ''}${c.roster.district || ''}` : '—')}</td>
+      <td class="num">${c.latest.toLocaleString()}</td>
+      <td class="num">${c.prev.toLocaleString()}</td>
+      <td class="num">${c.streak}</td>
+      <td class="num">${c.peak.toLocaleString()}</td>
+      <td class="num">${c.dropPct.toFixed(0)}%</td>
+    </tr>`).join('') || '<tr><td colspan="9" class="empty">目前沒有符合條件的個案。</td></tr>'}</tbody>
+    </table></div>
   </div>`;
 
   const gotoYear = (ny) => { revenueState = { year: ny, month: revenueState.month }; drawRevenueStats(box); };
@@ -2320,10 +2392,11 @@ async function drawRevenueStats(box) {
       }
       const totalSubsidy = rowsOut.reduce((a, r) => a + r.subsidy_fee, 0);
       const totalSelfPay = rowsOut.reduce((a, r) => a + r.self_pay_fee, 0);
+      const caseRowsOut = [...parsed.byCase.values()].map((v) => ({ national_id: v.nationalId, case_name: v.name, subsidy_fee: v.subsidyFee, self_pay_fee: v.selfPayFee, total_fee: v.subsidyFee + v.selfPayFee }));
       const guess = guessRocMonthFromFilename(f.name);
-      analyzed = rowsOut;
+      analyzed = { supervisorRows: rowsOut, caseRows: caseRowsOut };
       $('#rvPreview').innerHTML = `<div class="card small" style="margin-top:8px">
-        共 ${parsed.total} 筆（略過 ${parsed.skipped}），分到 ${rowsOut.length} 位督導，補助+部分負擔合計 ${totalSubsidy.toLocaleString()}，自費合計 ${totalSelfPay.toLocaleString()}。
+        共 ${parsed.total} 筆（略過 ${parsed.skipped}），分到 ${rowsOut.length} 位督導、${caseRowsOut.length} 位個案，補助+部分負擔合計 ${totalSubsidy.toLocaleString()}，自費合計 ${totalSelfPay.toLocaleString()}。
         ${unmatched.length ? `<span class="err-text">以下督導姓名在系統裡找不到對應人員，這些人的業績不會被匯入：${unmatched.join('、')}</span>` : ''}
         ${guess ? `從檔名偵測到月份：民國 ${guess.y} 年 ${guess.m} 月（已更新上方年月，送出前請確認）。` : '從檔名偵測不到月份，請確認上方年月是否正確。'}
       </div>`;
@@ -2338,7 +2411,7 @@ async function drawRevenueStats(box) {
     const targetY = Number($('#rvTargetY').value), targetM = Number($('#rvTargetM').value);
     if (!await confirmBox(`確認將業績資料儲存為民國 ${targetY} 年 ${targetM} 月？如果這個月已有資料會被覆蓋。`)) { btn.disabled = false; return; }
     try {
-      await saveRevenueStats(targetY, targetM, analyzed);
+      await Promise.all([saveRevenueStats(targetY, targetM, analyzed.supervisorRows), saveCaseRevenueStats(targetY, targetM, analyzed.caseRows)]);
       toast('已儲存');
       revenueState = { year: targetY, month: targetM };
       drawRevenueStats(box);
