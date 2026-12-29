@@ -2183,6 +2183,18 @@ async function drawRevenueStats(box) {
   const monthRow = byMonth[m - 1];
   const supRows = monthRow.rows.slice().sort((a, b) => (b.total_fee || 0) - (a.total_fee || 0));
 
+  // 全年度依督導月份總表：比照原本 Excel「會計」分頁的用途（追蹤每位督導每月
+  // 業績，核對獎金級距），這裡用業績合計（補助+自費）當每格的數字；督導依
+  // 年度總業績由高到低排序，月份沒有資料就顯示「—」不當作0（避免跟真的0混淆）。
+  const pivotStaffIds = [...new Set(rows.map((r) => r.staff_id))];
+  const pivotRows = pivotStaffIds.map((sid) => {
+    const byM = Array.from({ length: 12 }, (_, i) => rows.find((r) => r.staff_id === sid && r.roc_month === i + 1)?.total_fee ?? null);
+    const yearSum = byM.reduce((a, v) => a + (v || 0), 0);
+    return { staffId: sid, byM, yearSum };
+  }).sort((a, b) => b.yearSum - a.yearSum);
+  const pivotMonthTotals = Array.from({ length: 12 }, (_, i) => byMonth[i].total);
+  const pivotGrandTotal = pivotMonthTotals.reduce((a, v) => a + v, 0);
+
   box.innerHTML = `
   <div class="filters" style="margin-bottom:16px">
     <button type="button" class="btn small" id="rvPrev">‹ 上一年</button>
@@ -2226,6 +2238,16 @@ async function drawRevenueStats(box) {
       <td class="num">${Number(r.subsidy_fee).toLocaleString()}</td><td class="num">${Number(r.self_pay_fee).toLocaleString()}</td><td class="num">${Number(r.total_fee).toLocaleString()}</td>
     </tr>`).join('') || `<tr><td colspan="4" class="empty">${y} 年 ${m} 月還沒有業績資料。</td></tr>`}</tbody>
     ${supRows.length ? `<tfoot><tr style="font-weight:700"><td>總計</td><td class="num">${monthRow.subsidy.toLocaleString()}</td><td class="num">${monthRow.selfPay.toLocaleString()}</td><td class="num">${monthRow.total.toLocaleString()}</td></tr></tfoot>` : ''}
+    </table></div>
+  </div>
+  <div class="card" style="margin-top:16px">
+    <h2 style="margin:0 0 10px">${y} 年全年度依督導月份總表（業績合計）</h2>
+    <div class="tbox"><table class="t"><thead><tr><th>督導</th>${Array.from({ length: 12 }, (_, i) => `<th class="num">${i + 1}月</th>`).join('')}<th class="num">年度總計</th></tr></thead>
+    <tbody>${pivotRows.map((pr) => `<tr><td>${esc(L.staffById[pr.staffId]?.name || '未知人員')}</td>
+      ${pr.byM.map((v) => `<td class="num">${v === null ? '<span class="muted">—</span>' : v.toLocaleString()}</td>`).join('')}
+      <td class="num" style="font-weight:700">${pr.yearSum.toLocaleString()}</td>
+    </tr>`).join('') || `<tr><td colspan="14" class="empty">${y} 年還沒有業績資料。</td></tr>`}</tbody>
+    ${pivotRows.length ? `<tfoot><tr style="font-weight:700"><td>合計</td>${pivotMonthTotals.map((v) => `<td class="num">${v ? v.toLocaleString() : '<span class="muted">—</span>'}</td>`).join('')}<td class="num">${pivotGrandTotal.toLocaleString()}</td></tr></tfoot>` : ''}
     </table></div>
   </div>`;
 
