@@ -451,7 +451,7 @@ async function render() {
     else if ((m = h.match(/^#\/cgsup\/(\d+)$/)) && canSeePage('cgsup')) await viewCgSupervisionDetail(Number(m[1]));
     else if (h === '#/cases' && canSeePage('cases')) await viewCases();
     else if (h === '#/report' && canSeePage('report')) await viewReport();
-    else if ((m = h.match(/^#\/stats(?:\/(overview|monthly|reconciliation|edu_credit|meeting|retention))?$/)) && canSeePage('stats')) await viewStats(m[1]);
+    else if ((m = h.match(/^#\/stats(?:\/(overview|monthly|reconciliation|revenue|edu_credit|meeting|retention))?$/)) && canSeePage('stats')) await viewStats(m[1]);
     else if ((m = h.match(/^#\/reports(?:\/(a3|a11|b72|meeting|turnover|a12|a7))?$/)) && canSeePage('reports')) await viewReportCenter(m[1]);
     else if (h === '#/admin/rotation' && isAdmin()) await viewRotationAdmin();
     else if ((m = h.match(/^#\/admin(?:\/(\w+))?$/)) && canSeePage('admin')) await viewAdmin(m[1] || 'units');
@@ -1509,7 +1509,7 @@ function download(name, lines) {
 
 /* ================= 統計 ================= */
 // 跟導覽列「統計」下拉選單共用同一份分頁設定，兩邊永遠一致（比照 ADMIN_GROUPS）。
-const STATS_TABS = [['overview', '派案統計'], ['monthly', '每月個案數統計'], ['reconciliation', '核銷比對'], ['edu_credit', '教育訓練積分稽核'], ['meeting', '月會出席統計'], ['retention', '留任率統計']];
+const STATS_TABS = [['overview', '派案統計'], ['monthly', '每月個案數統計'], ['reconciliation', '核銷比對'], ['revenue', '營業額統計'], ['edu_credit', '教育訓練積分稽核'], ['meeting', '月會出席統計'], ['retention', '留任率統計']];
 // 跟 STATS_TABS 同一個用途：導覽列（drawNav）跟頁面內的子分頁（viewReportCenter）
 // 共用這份清單，兩邊才會永遠一致。報表中心不像「統計」有逐分頁的頁面權限，
 // 三份報表都跟著 'reports' 這一個 page_key 走。
@@ -1532,6 +1532,7 @@ async function viewStats(sub) {
   if (!statState.sub) box.innerHTML = '<div class="card empty">目前的角色沒有任何「統計」子頁籤的權限，請聯絡管理者到「頁面權限」調整。</div>';
   else if (statState.sub === 'monthly') await drawMonthlyCaseStats(box);
   else if (statState.sub === 'reconciliation') await drawReconciliation(box);
+  else if (statState.sub === 'revenue') await drawRevenueStats(box);
   else if (statState.sub === 'edu_credit') await drawEduCredit(box);
   else if (statState.sub === 'meeting') await drawMeetingAttendance(box);
   else if (statState.sub === 'retention') await drawRetentionStats(box);
@@ -2112,6 +2113,172 @@ async function parseRenbaoReconFile(file) {
     }
   }
   return { subsidized, selfPay, total, skipped, missingHeaders };
+}
+
+/* ================= 營業額統計 =================
+   資料來源一樣是仁寶系統每月「服務紀錄總表」（跟核銷比對上傳的是同一份檔案），
+   但核銷比對只核對 B碼/SC碼（要跟照管系統比對的項目），會漏掉 AA碼（加值/加計
+   服務）；這裡改成不分服務代碼類別，依「督導員姓名」逐列直接加總「申報費用
+   (S)+(A)」（補助列）跟「民眾自費金額」（不論補助/自費都照實際金額加總，仁寶
+   這欄本來就只有自費項目才會有值）——已經跟督導員業績表 Excel 的「業績明細」
+   分頁逐人核對過，11月份數字完全一致，可以放心當業績資料來源。 */
+async function parseRevenueFile(file) {
+  const XLSX = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs');
+  const buf = await file.arrayBuffer();
+  const wb = XLSX.read(buf, { type: 'array', cellDates: true });
+  const ws = wb.Sheets[wb.SheetNames.includes('服務紀錄總表') ? '服務紀錄總表' : wb.SheetNames[0]];
+  const aoa = XLSX.utils.sheet_to_json(ws, { header: 1 });
+  const idx = indexHeaders(aoa[2]);
+  const need = ['姓名', '服務類別1.補助2.自費', '申報費用(S)+(A)', '民眾自費金額', '督導員姓名'];
+  const missingHeaders = need.filter((h) => idx[h] === undefined);
+  const bySupervisor = new Map();
+  let total = 0, skipped = 0;
+  if (!missingHeaders.length) {
+    let lastName = '';
+    for (const row of aoa.slice(4)) {
+      if (!row || !row.some((c) => c !== undefined && c !== '' && c !== null)) continue;
+      total++;
+      const nameCell = row[idx['姓名']];
+      if (nameCell !== undefined && nameCell !== null && String(nameCell).trim() !== '') lastName = String(nameCell).trim();
+      if (!lastName) { skipped++; continue; }
+      const supervisor = String(row[idx['督導員姓名']] ?? '').trim();
+      if (!supervisor) { skipped++; continue; }
+      const payType = String(row[idx['服務類別1.補助2.自費']] ?? '').trim();
+      const fee = row[idx['申報費用(S)+(A)']], selfPayFee = row[idx['民眾自費金額']];
+      const cur = bySupervisor.get(supervisor) || { supervisor, subsidyFee: 0, selfPayFee: 0 };
+      if ((payType === '補助' || payType === '1') && isNum(fee)) cur.subsidyFee += Number(fee);
+      if (isNum(selfPayFee) && Number(selfPayFee)) cur.selfPayFee += Number(selfPayFee);
+      bySupervisor.set(supervisor, cur);
+    }
+  }
+  return { bySupervisor, total, skipped, missingHeaders };
+}
+
+async function saveRevenueStats(y, m, rows) {
+  await rest('DELETE', 'supervisor_revenue_stats', { params: { roc_year: `eq.${y}`, roc_month: `eq.${m}` } });
+  if (rows.length) await db.insertMany('supervisor_revenue_stats', rows.map((r) => ({ roc_year: y, roc_month: m, ...r })));
+}
+
+let revenueState = null;
+async function drawRevenueStats(box) {
+  if (!revenueState) revenueState = { year: currentRocYM().y, month: currentRocYM().m };
+  const canEdit = isDirector();
+  const y = revenueState.year;
+  const years = []; for (let k = currentRocYM().y + 1; k >= 115; k--) years.push(k);
+  const rows = await db.all('supervisor_revenue_stats', { roc_year: `eq.${y}` });
+  const byMonth = Array.from({ length: 12 }, (_, i) => {
+    const m = i + 1;
+    const mrows = rows.filter((r) => r.roc_month === m);
+    const subsidy = mrows.reduce((a, r) => a + Number(r.subsidy_fee || 0), 0);
+    const selfPay = mrows.reduce((a, r) => a + Number(r.self_pay_fee || 0), 0);
+    return { m, subsidy, selfPay, total: subsidy + selfPay, rows: mrows };
+  });
+  const yearTotal = byMonth.reduce((a, r) => a + r.total, 0);
+  const maxTotal = Math.max(1, ...byMonth.map((r) => r.total));
+  const monthsWithData = byMonth.filter((r) => r.total > 0);
+  if (!byMonth.some((r) => r.m === revenueState.month && r.total > 0)) {
+    revenueState.month = monthsWithData.length ? monthsWithData[monthsWithData.length - 1].m : currentRocYM().m;
+  }
+  const m = revenueState.month;
+  const monthRow = byMonth[m - 1];
+  const supRows = monthRow.rows.slice().sort((a, b) => (b.total_fee || 0) - (a.total_fee || 0));
+
+  box.innerHTML = `
+  <div class="filters" style="margin-bottom:16px">
+    <button type="button" class="btn small" id="rvPrev">‹ 上一年</button>
+    <label class="inline-check">年<select id="rvYear">${years.map((k) => opt(k, `${k} 年`, y)).join('')}</select></label>
+    <button type="button" class="btn small" id="rvNext">下一年 ›</button>
+  </div>
+  <div class="card" style="margin-bottom:16px">
+    <h2 style="margin:0 0 10px">${y} 年累計營業額</h2>
+    <div style="display:flex;flex-wrap:wrap;gap:16px 40px">
+      <div><div class="small muted">補助+部分負擔</div><div style="font-size:26px;font-weight:700">${byMonth.reduce((a, r) => a + r.subsidy, 0).toLocaleString()}</div></div>
+      <div><div class="small muted">民眾自費</div><div style="font-size:26px;font-weight:700">${byMonth.reduce((a, r) => a + r.selfPay, 0).toLocaleString()}</div></div>
+      <div><div class="small muted">合計</div><div style="font-size:26px;font-weight:700;color:var(--accent-d)">${yearTotal.toLocaleString()}</div></div>
+    </div>
+  </div>
+  <div class="card" style="margin-bottom:16px">
+    <h2 style="margin:0 0 10px">月趨勢（點選長條可切換下方明細月份）</h2>
+    <div style="display:flex;align-items:flex-end;gap:6px;height:160px">
+      ${byMonth.map((r) => `<button type="button" class="rv-bar" data-m="${r.m}" title="${r.m}月：${r.total.toLocaleString()}" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;border:none;background:none;cursor:pointer;padding:0">
+        <span class="small" style="font-size:11px;color:var(--muted)">${r.total ? r.total.toLocaleString() : ''}</span>
+        <span style="width:100%;max-width:36px;height:${r.total ? Math.max(4, Math.round((r.total / maxTotal) * 120)) : 2}px;background:${r.m === m ? 'var(--accent)' : 'var(--line)'};border-radius:3px 3px 0 0;display:block"></span>
+        <span class="small" style="font-size:11px;margin-top:4px">${r.m}月</span>
+      </button>`).join('')}
+    </div>
+  </div>
+  ${canEdit ? `<div class="card stack" style="margin-bottom:16px">
+    <h2 style="margin:0">匯入本月資料</h2>
+    <p class="small muted" style="margin:0">上傳仁寶系統「服務紀錄總表」（跟核銷比對上傳的是同一份檔案）；分析完會自動從檔名偵測月份，送出前請確認年月。重新上傳會覆蓋該月已有的業績資料。</p>
+    <label class="f">仁寶系統服務紀錄總表<input type="file" id="rvFile" accept=".xlsx,.xls"></label>
+    <label class="inline-check">匯入到：民國<input type="number" id="rvTargetY" value="${y}" style="width:70px"> 年 <input type="number" id="rvTargetM" min="1" max="12" value="${m}" style="width:50px"> 月</label>
+    <p class="err-text" id="rvErr" hidden></p>
+    <div id="rvPreview"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button type="button" class="btn" id="rvAnalyze">分析</button>
+      <button type="button" class="btn primary" id="rvSave" hidden>確認儲存</button>
+    </div>
+  </div>` : ''}
+  <div class="card">
+    <h2 style="margin:0 0 10px">${y} 年 ${m} 月 依督導業績明細</h2>
+    <div class="tbox"><table class="t"><thead><tr><th>督導</th><th class="num">補助+部分負擔</th><th class="num">民眾自費</th><th class="num">業績合計</th></tr></thead>
+    <tbody>${supRows.map((r) => `<tr><td>${esc(L.staffById[r.staff_id]?.name || '未知人員')}</td>
+      <td class="num">${Number(r.subsidy_fee).toLocaleString()}</td><td class="num">${Number(r.self_pay_fee).toLocaleString()}</td><td class="num">${Number(r.total_fee).toLocaleString()}</td>
+    </tr>`).join('') || `<tr><td colspan="4" class="empty">${y} 年 ${m} 月還沒有業績資料。</td></tr>`}</tbody>
+    ${supRows.length ? `<tfoot><tr style="font-weight:700"><td>總計</td><td class="num">${monthRow.subsidy.toLocaleString()}</td><td class="num">${monthRow.selfPay.toLocaleString()}</td><td class="num">${monthRow.total.toLocaleString()}</td></tr></tfoot>` : ''}
+    </table></div>
+  </div>`;
+
+  const gotoYear = (ny) => { revenueState = { year: ny, month: revenueState.month }; drawRevenueStats(box); };
+  $('#rvYear').onchange = (e) => gotoYear(Number(e.target.value));
+  $('#rvPrev').onclick = () => gotoYear(y - 1);
+  $('#rvNext').onclick = () => gotoYear(y + 1);
+  $$('.rv-bar').forEach((b) => (b.onclick = () => { revenueState = { year: y, month: Number(b.dataset.m) }; drawRevenueStats(box); }));
+  if (!canEdit) return;
+
+  let analyzed = null;
+  $('#rvAnalyze').onclick = async () => {
+    const er = $('#rvErr'); er.hidden = true; $('#rvSave').hidden = true;
+    const f = $('#rvFile').files[0];
+    if (!f) { er.textContent = '請選擇服務紀錄總表檔案'; er.hidden = false; return; }
+    const btn = $('#rvAnalyze'); btn.disabled = true;
+    try {
+      const parsed = await parseRevenueFile(f);
+      if (parsed.missingHeaders.length) { er.textContent = `找不到欄位：${parsed.missingHeaders.join('、')}，請確認匯出格式是否正確`; er.hidden = false; return; }
+      const unmatched = [];
+      const nameToStaff = new Map(L.staff.map((s) => [s.name, s]));
+      const rowsOut = [];
+      for (const [name, v] of parsed.bySupervisor) {
+        const staff = nameToStaff.get(name);
+        if (!staff) { unmatched.push(name); continue; }
+        rowsOut.push({ staff_id: staff.id, subsidy_fee: v.subsidyFee, self_pay_fee: v.selfPayFee, total_fee: v.subsidyFee + v.selfPayFee });
+      }
+      const totalSubsidy = rowsOut.reduce((a, r) => a + r.subsidy_fee, 0);
+      const totalSelfPay = rowsOut.reduce((a, r) => a + r.self_pay_fee, 0);
+      const guess = guessRocMonthFromFilename(f.name);
+      analyzed = rowsOut;
+      $('#rvPreview').innerHTML = `<div class="card small" style="margin-top:8px">
+        共 ${parsed.total} 筆（略過 ${parsed.skipped}），分到 ${rowsOut.length} 位督導，補助+部分負擔合計 ${totalSubsidy.toLocaleString()}，自費合計 ${totalSelfPay.toLocaleString()}。
+        ${unmatched.length ? `<span class="err-text">以下督導姓名在系統裡找不到對應人員，這些人的業績不會被匯入：${unmatched.join('、')}</span>` : ''}
+        ${guess ? `從檔名偵測到月份：民國 ${guess.y} 年 ${guess.m} 月（已更新上方年月，送出前請確認）。` : '從檔名偵測不到月份，請確認上方年月是否正確。'}
+      </div>`;
+      if (guess) { $('#rvTargetY').value = guess.y; $('#rvTargetM').value = guess.m; }
+      $('#rvSave').hidden = false;
+    } catch (e) { er.textContent = e.message; er.hidden = false; }
+    finally { btn.disabled = false; }
+  };
+  $('#rvSave').onclick = async () => {
+    if (!analyzed) return;
+    const btn = $('#rvSave'); btn.disabled = true;
+    const targetY = Number($('#rvTargetY').value), targetM = Number($('#rvTargetM').value);
+    if (!await confirmBox(`確認將業績資料儲存為民國 ${targetY} 年 ${targetM} 月？如果這個月已有資料會被覆蓋。`)) { btn.disabled = false; return; }
+    try {
+      await saveRevenueStats(targetY, targetM, analyzed);
+      toast('已儲存');
+      revenueState = { year: targetY, month: targetM };
+      drawRevenueStats(box);
+    } catch (e) { toast(e.message, true); btn.disabled = false; }
+  };
 }
 
 function mergeCareMaps(a, b) {
