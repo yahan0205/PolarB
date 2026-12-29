@@ -2122,6 +2122,40 @@ async function parseRenbaoReconFile(file) {
    (S)+(A)」（補助列）跟「民眾自費金額」（不論補助/自費都照實際金額加總，仁寶
    這欄本來就只有自費項目才會有值）——已經跟督導員業績表 Excel 的「業績明細」
    分頁逐人核對過，11月份數字完全一致，可以放心當業績資料來源。 */
+// 輕量折線圖：不依賴外部圖表套件，單純用 inline SVG 畫，跟全站其他地方
+// （例如進階篩選按鈕的 icon）一致的作法。series: [{ name, color, values }]，
+// values 長度固定 12（1~12月），缺資料的月份用 null，折線在缺口處會斷開、
+// 不會畫成 0。points 參數 true 時每個資料點畫圓點並附 <title> 提示文字
+// （可點擊時另外在呼叫端用 class="rv-line-pt" + data-m 接 onclick）。
+function buildLineChartSVG(seriesList, { width = 720, height = 180, points = true, selectedMonth = null, pointClass = '' } = {}) {
+  const padL = 44, padR = 12, padT = 12, padB = 22;
+  const innerW = width - padL - padR, innerH = height - padT - padB;
+  const allVals = seriesList.flatMap((s) => s.values.filter((v) => v !== null && v !== undefined));
+  const maxV = Math.max(1, ...allVals);
+  const xAt = (i) => padL + (innerW * i) / 11;
+  const yAt = (v) => padT + innerH - (innerH * v) / maxV;
+  const gridLines = [0, 0.5, 1].map((f) => `<line x1="${padL}" y1="${padT + innerH * (1 - f)}" x2="${padL + innerW}" y2="${padT + innerH * (1 - f)}" stroke="var(--line)" stroke-width="1"/>
+    <text x="${padL - 6}" y="${padT + innerH * (1 - f) + 3}" font-size="10" text-anchor="end" fill="var(--muted)">${Math.round(maxV * f).toLocaleString()}</text>`).join('');
+  const seriesSVG = seriesList.map((s) => {
+    let d = '', started = false;
+    const dots = [];
+    s.values.forEach((v, i) => {
+      if (v === null || v === undefined) { started = false; return; }
+      const x = xAt(i), y = yAt(v);
+      d += `${started ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)} `;
+      started = true;
+      if (points) {
+        const sel = selectedMonth === i + 1;
+        dots.push(`<circle class="${pointClass}" data-m="${i + 1}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${sel ? 5 : 3}" fill="${sel ? 'var(--accent-d)' : s.color}" style="${pointClass ? 'cursor:pointer' : ''}"><title>${esc(s.name)} ${i + 1}月：${v.toLocaleString()}</title></circle>`);
+      }
+    });
+    return `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2"/>${dots.join('')}`;
+  }).join('');
+  const xLabels = Array.from({ length: 12 }, (_, i) => `<text x="${xAt(i).toFixed(1)}" y="${height - 4}" font-size="10" text-anchor="middle" fill="var(--muted)">${i + 1}月</text>`).join('');
+  return `<svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" style="overflow:visible">${gridLines}${seriesSVG}${xLabels}</svg>`;
+}
+const CHART_PALETTE = ['#2563eb', '#dc2626', '#16a34a', '#d97706', '#9333ea', '#0891b2', '#db2777', '#65a30d', '#7c3aed', '#ea580c', '#0d9488', '#be123c'];
+
 async function parseRevenueFile(file) {
   const XLSX = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs');
   const buf = await file.arrayBuffer();
@@ -2174,7 +2208,6 @@ async function drawRevenueStats(box) {
     return { m, subsidy, selfPay, total: subsidy + selfPay, rows: mrows };
   });
   const yearTotal = byMonth.reduce((a, r) => a + r.total, 0);
-  const maxTotal = Math.max(1, ...byMonth.map((r) => r.total));
   const monthsWithData = byMonth.filter((r) => r.total > 0);
   if (!byMonth.some((r) => r.m === revenueState.month && r.total > 0)) {
     revenueState.month = monthsWithData.length ? monthsWithData[monthsWithData.length - 1].m : currentRocYM().m;
@@ -2195,6 +2228,15 @@ async function drawRevenueStats(box) {
   const pivotMonthTotals = Array.from({ length: 12 }, (_, i) => byMonth[i].total);
   const pivotGrandTotal = pivotMonthTotals.reduce((a, v) => a + v, 0);
 
+  const companyChartSVG = buildLineChartSVG(
+    [{ name: '全公司業績合計', color: 'var(--accent)', values: byMonth.map((r) => (r.rows.length ? r.total : null)) }],
+    { selectedMonth: m, pointClass: 'rv-line-pt' },
+  );
+  const supervisorChartSVG = buildLineChartSVG(
+    pivotRows.map((pr, i) => ({ name: L.staffById[pr.staffId]?.name || '未知人員', color: CHART_PALETTE[i % CHART_PALETTE.length], values: pr.byM })),
+    { points: false },
+  );
+
   box.innerHTML = `
   <div class="filters" style="margin-bottom:16px">
     <button type="button" class="btn small" id="rvPrev">‹ 上一年</button>
@@ -2210,14 +2252,8 @@ async function drawRevenueStats(box) {
     </div>
   </div>
   <div class="card" style="margin-bottom:16px">
-    <h2 style="margin:0 0 10px">月趨勢（點選長條可切換下方明細月份）</h2>
-    <div style="display:flex;align-items:flex-end;gap:6px;height:160px">
-      ${byMonth.map((r) => `<button type="button" class="rv-bar" data-m="${r.m}" title="${r.m}月：${r.total.toLocaleString()}" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;border:none;background:none;cursor:pointer;padding:0">
-        <span class="small" style="font-size:11px;color:var(--muted)">${r.total ? r.total.toLocaleString() : ''}</span>
-        <span style="width:100%;max-width:36px;height:${r.total ? Math.max(4, Math.round((r.total / maxTotal) * 120)) : 2}px;background:${r.m === m ? 'var(--accent)' : 'var(--line)'};border-radius:3px 3px 0 0;display:block"></span>
-        <span class="small" style="font-size:11px;margin-top:4px">${r.m}月</span>
-      </button>`).join('')}
-    </div>
+    <h2 style="margin:0 0 10px">業績折線圖（點選資料點可切換下方明細月份）</h2>
+    ${companyChartSVG}
   </div>
   ${canEdit ? `<div class="card stack" style="margin-bottom:16px">
     <h2 style="margin:0">匯入本月資料</h2>
@@ -2249,13 +2285,20 @@ async function drawRevenueStats(box) {
     </tr>`).join('') || `<tr><td colspan="14" class="empty">${y} 年還沒有業績資料。</td></tr>`}</tbody>
     ${pivotRows.length ? `<tfoot><tr style="font-weight:700"><td>合計</td>${pivotMonthTotals.map((v) => `<td class="num">${v ? v.toLocaleString() : '<span class="muted">—</span>'}</td>`).join('')}<td class="num">${pivotGrandTotal.toLocaleString()}</td></tr></tfoot>` : ''}
     </table></div>
+  </div>
+  <div class="card" style="margin-top:16px">
+    <h2 style="margin:0 0 10px">${y} 年居督業績折線圖（依年度總業績排序）</h2>
+    ${pivotRows.length ? supervisorChartSVG : '<p class="empty">還沒有業績資料。</p>'}
+    <div style="display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:10px">
+      ${pivotRows.map((pr, i) => `<span class="small" style="display:flex;align-items:center;gap:4px"><span style="width:10px;height:10px;border-radius:50%;background:${CHART_PALETTE[i % CHART_PALETTE.length]};display:inline-block"></span>${esc(L.staffById[pr.staffId]?.name || '未知人員')}</span>`).join('')}
+    </div>
   </div>`;
 
   const gotoYear = (ny) => { revenueState = { year: ny, month: revenueState.month }; drawRevenueStats(box); };
   $('#rvYear').onchange = (e) => gotoYear(Number(e.target.value));
   $('#rvPrev').onclick = () => gotoYear(y - 1);
   $('#rvNext').onclick = () => gotoYear(y + 1);
-  $$('.rv-bar').forEach((b) => (b.onclick = () => { revenueState = { year: y, month: Number(b.dataset.m) }; drawRevenueStats(box); }));
+  $$('.rv-line-pt').forEach((b) => (b.onclick = () => { revenueState = { year: y, month: Number(b.dataset.m) }; drawRevenueStats(box); }));
   if (!canEdit) return;
 
   let analyzed = null;
