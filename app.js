@@ -1513,7 +1513,7 @@ const STATS_TABS = [['overview', '派案統計'], ['monthly', '每月個案數�
 // 跟 STATS_TABS 同一個用途：導覽列（drawNav）跟頁面內的子分頁（viewReportCenter）
 // 共用這份清單，兩邊才會永遠一致。報表中心不像「統計」有逐分頁的頁面權限，
 // 三份報表都跟著 'reports' 這一個 page_key 走。
-const REPORT_TABS = [['a3', 'A3 個督檢核'], ['a11', 'A11 派案紀錄'], ['b72', 'B7-2 家電訪總表'], ['meeting', 'A3 月會團督出席'], ['turnover', 'google月報'], ['a12', 'A12 留任率'], ['a7', 'A7 居督人力比']];
+const REPORT_TABS = [['turnover', 'google月報'], ['a3', 'A3 個督檢核'], ['meeting', 'A3 月會團督出席'], ['a7', 'A7 居督人力比'], ['a11', 'A11 派案紀錄'], ['a12', 'A12 留任率'], ['b72', 'B7-2 家電訪總表']];
 const statState = { year: new Date().getFullYear() - 1911, region: '全部', sub: 'overview' };
 async function viewStats(sub) {
   if (sub) statState.sub = sub;
