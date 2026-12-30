@@ -2149,7 +2149,7 @@ function buildLineChartSVG(seriesList, { width = 720, height = 180, points = tru
         dots.push(`<circle class="${pointClass}" data-m="${i + 1}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${sel ? 5 : 3}" fill="${sel ? 'var(--accent-d)' : s.color}" style="${pointClass ? 'cursor:pointer' : ''}"><title>${esc(s.name)} ${i + 1}月：${v.toLocaleString()}</title></circle>`);
       }
     });
-    return `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2"/>${dots.join('')}`;
+    return `<g><title>${esc(s.name)}</title><path d="${d}" fill="none" stroke="${s.color}" stroke-width="2"/><path d="${d}" fill="none" stroke="transparent" stroke-width="10" style="cursor:default"/></g>${dots.join('')}`;
   }).join('');
   const xLabels = Array.from({ length: 12 }, (_, i) => `<text x="${xAt(i).toFixed(1)}" y="${height - 4}" font-size="10" text-anchor="middle" fill="var(--muted)">${i + 1}月</text>`).join('');
   return `<svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" style="overflow:visible">${gridLines}${seriesSVG}${xLabels}</svg>`;
