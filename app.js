@@ -4684,18 +4684,19 @@ async function viewSyncLog() {
 /* ================= 管理 ================= */
 const ADMIN_TABS = {
   staff: { label: '督導與帳號', table: 'staff' }, cg: { label: '居服員', table: 'caregivers' },
-  pageperm: { label: '頁面權限' }, perm: { label: '業務權限' },
+  perm: { label: '權限管理' },
   units: { label: '轉介單位', table: 'referral_units' }, nc: { label: '未成案原因', table: 'nc_reasons' },
   rj: { label: '拒絕原因', table: 'reject_reasons' }, cond: { label: '特殊條件', table: 'special_conditions' },
   sc: { label: '碼別', table: 'service_codes' },
 };
 // 管理頁面的分頁、以及頂部導覽列「管理」下拉選單，共用同一份分組設定：
-// 帳號（督導/居服員帳號管理＋輪接設定）、權限（頁面權限＋業務權限）、
-// 資料庫（各種下拉選項維護）。輪接不在 ADMIN_TABS 裡（獨立一個頁面、不是
-// 通用選項表格），刻意維持只有管理者看得到、不受頁面權限矩陣影響。
+// 帳號（督導/居服員帳號管理＋輪接設定）、權限（頁面權限＋業務權限，合併成
+// 「權限管理」一頁，不要再分兩個分頁來回切換）、資料庫（各種下拉選項維護）。
+// 輪接不在 ADMIN_TABS 裡（獨立一個頁面、不是通用選項表格），刻意維持只有
+// 管理者看得到、不受頁面權限矩陣影響。
 const ADMIN_GROUPS = [
   { label: '帳號', keys: ['staff', 'cg', 'rotation'] },
-  { label: '權限', keys: ['pageperm', 'perm'] },
+  { label: '權限', keys: ['perm'] },
   { label: '資料庫', keys: ['units', 'nc', 'rj', 'cond', 'sc'] },
 ];
 function adminTabsHtml(activeKey) {
@@ -4731,8 +4732,7 @@ let advFilterPopOutsideHandler = null;
 async function viewAdmin(tab) {
   if (advFilterPopOutsideHandler) { document.removeEventListener('click', advFilterPopOutsideHandler); advFilterPopOutsideHandler = null; }
   if (tab === 'rotation' && isAdmin()) return viewRotationAdmin();
-  if (tab === 'pageperm') return viewPagePermAdmin();
-  if (tab === 'perm') return viewBusinessPermAdmin();
+  if (tab === 'perm') return viewPermAdmin();
   if (!ADMIN_TABS[tab]) tab = 'units';
   const T = ADMIN_TABS[tab];
   const rows = await db.all(T.table, { order: tab === 'cg' || tab === 'staff' ? 'active.desc,code,name' : 'active.desc,sort,name' });
@@ -5130,14 +5130,36 @@ const PAGE_LIST = [
   { key: 'synclog', label: '同步紀錄' }, { key: 'admin', label: '管理' }, { key: 'reports', label: '報表中心' },
 ];
 const PAGE_PERM_ROLES = [['supervisor', '督導'], ['director', '主任'], ['admin', '管理者'], ['clerk', '行政']];
-async function viewPagePermAdmin() {
+// 「業務權限」：通用的業務授權表（staff_permission_grants），目前只有兩項，
+// 之後若有其他業務也要分權限，直接在 BUSINESS_PERMISSIONS 這個清單加一筆即可，
+// 不用動資料庫結構。只有管理者（isAdmin，不含主任）能勾選/取消——跟 RLS 的
+// insert/delete 政策一致；主任看得到這頁但勾選框停用，方便知道目前授權狀況，
+// 但不能自己改。
+const BUSINESS_PERMISSIONS = [
+  { key: 'cg_supervision_paper_check', label: '個督紙本勾稽' },
+  { key: 'meeting_attendance_edit', label: '月會出席登錄' },
+];
+let businessPermCodeSort = 'asc';
+// 權限管理：原本「頁面權限」（角色能不能看到/進入某個頁面）跟「業務權限」
+// （個別同仁能不能操作特定業務）是兩個分頁，要來回切換才能看完整個權限設定，
+// 使用者反應太繁瑣——合併成一頁，上半部角色×頁面矩陣、下半部同仁×業務矩陣，
+// 一次呈現完，不用再切分頁；底層資料表／判斷邏輯（canSeePage／hasPerm）完全
+// 沒變，純粹只是畫面合併。
+async function viewPermAdmin() {
+  $('#main').innerHTML = `
+  <h1>管理</h1>
+  <nav class="tabs admin-tabs" aria-label="管理項目">${adminTabsHtml('perm')}</nav>
+  <div id="perm-pages"><p class="muted">載入中…</p></div>
+  <div id="perm-business" style="margin-top:24px"><p class="muted">載入中…</p></div>`;
+  await Promise.all([drawPagePermSection($('#perm-pages')), drawBusinessPermSection($('#perm-business'))]);
+}
+async function drawPagePermSection(box) {
   const rows = await db.all('role_page_permissions', { order: 'role' });
   const visMap = new Map(rows.map((r) => [`${r.role}:${r.page_key}`, r.visible]));
   const canEdit = isAdmin();
-  $('#main').innerHTML = `
-  <h1>管理</h1>
-  <nav class="tabs admin-tabs" aria-label="管理項目">${adminTabsHtml('pageperm')}</nav>
-  <div class="muted small" style="margin:10px 0 16px">設定每個角色在導覽列能不能看到、能不能進入某個頁面；頁面裡面原本的細部操作權限（例如只有管理者能刪帳號）不受這裡影響。${canEdit ? '' : '　<span style="color:var(--warn)">只有管理者能修改這份設定。</span>'}</div>
+  box.innerHTML = `
+  <h2 style="margin:0 0 8px">頁面權限</h2>
+  <div class="muted small" style="margin-bottom:16px">設定每個角色在導覽列能不能看到、能不能進入某個頁面；頁面裡面原本的細部操作權限（例如只有管理者能刪帳號）不受這裡影響。${canEdit ? '' : '　<span style="color:var(--warn)">只有管理者能修改這份設定。</span>'}</div>
   <div class="tbox"><table class="t">
     <thead><tr><th>頁面</th>${PAGE_PERM_ROLES.map(([, l]) => `<th>${l}</th>`).join('')}</tr></thead>
     <tbody>${PAGE_LIST.map((p) => `<tr data-page="${p.key}">
@@ -5145,7 +5167,7 @@ async function viewPagePermAdmin() {
       ${PAGE_PERM_ROLES.map(([role]) => `<td><input type="checkbox" data-role="${role}" ${visMap.get(`${role}:${p.key}`) !== false ? 'checked' : ''} ${canEdit ? '' : 'disabled'}></td>`).join('')}
     </tr>`).join('')}</tbody>
   </table></div>`;
-  if (canEdit) $$('[data-role]').forEach((cb) => (cb.onchange = async () => {
+  if (canEdit) $$('[data-role]', box).forEach((cb) => (cb.onchange = async () => {
     const role = cb.dataset.role, pageKey = cb.closest('tr').dataset.page;
     cb.disabled = true;
     try {
@@ -5155,18 +5177,7 @@ async function viewPagePermAdmin() {
     cb.disabled = false;
   }));
 }
-
-// 「業務權限」：通用的業務授權表（staff_permission_grants），目前只有一項
-// 「個督紙本勾稽」，之後若有其他業務也要分權限，直接在 BUSINESS_PERMISSIONS
-// 這個清單加一筆即可，不用動資料庫結構。只有管理者（isAdmin，不含主任）能
-// 勾選/取消——跟 RLS 的 insert/delete 政策一致；主任看得到這頁但勾選框停用，
-// 方便知道目前授權狀況，但不能自己改。
-const BUSINESS_PERMISSIONS = [
-  { key: 'cg_supervision_paper_check', label: '個督紙本勾稽' },
-  { key: 'meeting_attendance_edit', label: '月會出席登錄' },
-];
-let businessPermCodeSort = 'asc';
-async function viewBusinessPermAdmin() {
+async function drawBusinessPermSection(box) {
   const [staff, grants] = await Promise.all([
     db.all('staff', { active: 'eq.true', order: 'code,name' }),
     db.all('staff_permission_grants', {}),
@@ -5175,10 +5186,9 @@ async function viewBusinessPermAdmin() {
   staff.sort((a, b) => dir * (a.code || '').localeCompare(b.code || '', undefined, { numeric: true }));
   const grantSet = new Set(grants.map((g) => `${g.staff_id}:${g.permission_key}`));
   const canEdit = isAdmin();
-  $('#main').innerHTML = `
-  <h1>管理</h1>
-  <nav class="tabs admin-tabs" aria-label="管理項目">${adminTabsHtml('perm')}</nav>
-  <div class="muted small" style="margin:10px 0 16px">指派特定業務的管理權限給同仁，不分區域限制；主任與管理者不受此表限制，一律可操作全部業務。${canEdit ? '' : '　<span style="color:var(--warn)">只有管理者能修改這份授權清單。</span>'}</div>
+  box.innerHTML = `
+  <h2 style="margin:0 0 8px">業務權限</h2>
+  <div class="muted small" style="margin-bottom:16px">指派特定業務的管理權限給同仁，不分區域限制；主任與管理者不受此表限制，一律可操作全部業務。${canEdit ? '' : '　<span style="color:var(--warn)">只有管理者能修改這份授權清單。</span>'}</div>
   <div class="tbox"><table class="t">
     <thead><tr><th id="th-permcode" style="cursor:pointer;user-select:none" title="點擊排序">員編 <span class="small muted">${businessPermCodeSort === 'asc' ? '▲' : '▼'}</span></th><th>姓名</th><th>角色</th>${BUSINESS_PERMISSIONS.map((p) => `<th>${esc(p.label)}</th>`).join('')}</tr></thead>
     <tbody>${staff.map((s) => `<tr data-sid="${s.id}">
@@ -5186,8 +5196,8 @@ async function viewBusinessPermAdmin() {
       ${BUSINESS_PERMISSIONS.map((p) => `<td><input type="checkbox" data-perm="${p.key}" ${grantSet.has(`${s.id}:${p.key}`) ? 'checked' : ''} ${canEdit ? '' : 'disabled'}></td>`).join('')}
     </tr>`).join('') || '<tr><td colspan="99" class="empty">沒有在職人員</td></tr>'}</tbody>
   </table></div>`;
-  $('#th-permcode').onclick = () => { businessPermCodeSort = businessPermCodeSort === 'asc' ? 'desc' : 'asc'; viewBusinessPermAdmin(); };
-  if (canEdit) $$('[data-perm]').forEach((cb) => (cb.onchange = async () => {
+  $('#th-permcode', box).onclick = () => { businessPermCodeSort = businessPermCodeSort === 'asc' ? 'desc' : 'asc'; drawBusinessPermSection(box); };
+  if (canEdit) $$('[data-perm]', box).forEach((cb) => (cb.onchange = async () => {
     const staffId = Number(cb.closest('tr').dataset.sid);
     const key = cb.dataset.perm;
     cb.disabled = true;
